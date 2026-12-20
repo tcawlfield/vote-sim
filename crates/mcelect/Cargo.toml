@@ -16,7 +16,7 @@ rand_distr = "0.6"
 parquet = "60"
 arrow-array = "60"
 arrow-schema = "60"
-meansd = { git = "https://gitlab.com/lephto/meansd.git", branch = "main" }
+average = { version = "0.17", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.1"
