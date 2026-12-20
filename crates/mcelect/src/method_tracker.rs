@@ -1,7 +1,7 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-use meansd::MeanSD;
+use average::{Estimate, Merge, Variance};
 
 use crate::committee_welfare::{Welfare, WelfareEval};
 use crate::methods::{MWMethodSim, Method, MethodSim, MultiWinMethod, Standings};
@@ -25,10 +25,10 @@ pub struct MethodTracker {
     /// The number of trials where the winner was not the one with highest utility.
     ntrials_subopt: usize,
     /// The mean and standard deviation of the regret of the winner.
-    mean_regret: MeanSD,
+    mean_regret: Variance,
     /// The mean and standard deviation of the regret of the winner
     /// on trials where the winner was sub-optimal.
-    mean_subopt_regret: MeanSD,
+    mean_subopt_regret: Variance,
     /// This trial's standings, ties for first broken.
     standings: Standings,
 }
@@ -41,8 +41,8 @@ impl MethodTracker {
             poll,
             ntrials: 0,
             ntrials_subopt: 0,
-            mean_regret: MeanSD::default(),
-            mean_subopt_regret: MeanSD::default(),
+            mean_regret: Variance::new(),
+            mean_subopt_regret: Variance::new(),
             standings: Standings::with_capacity(sim.ncand),
         }
     }
@@ -57,10 +57,10 @@ impl MethodTracker {
         self.ntrials += 1;
         let winner = self.standings.winner().cand;
         let regret = sim.regrets[winner];
-        self.mean_regret.update(regret);
+        self.mean_regret.add(regret);
         if regret > 0.0 {
             self.ntrials_subopt += 1;
-            self.mean_subopt_regret.update(regret);
+            self.mean_subopt_regret.add(regret);
         }
 
         MethodResult {
@@ -87,7 +87,7 @@ impl MethodTracker {
             self.method.name(),
             self.colname(),
             self.mean_regret.mean(),
-            self.mean_regret.sstdev(),
+            self.mean_regret.sample_variance().sqrt(),
             frac_suboptimal,
             self.mean_subopt_regret.mean(),
         )
@@ -99,8 +99,8 @@ impl MethodTracker {
             colname: self.colname(),
             ntrials: self.ntrials,
             ntrials_subopt: self.ntrials_subopt,
-            mean_regret: self.mean_regret,
-            mean_subopt_regret: self.mean_subopt_regret,
+            mean_regret: self.mean_regret.clone(),
+            mean_subopt_regret: self.mean_subopt_regret.clone(),
             welfare_regret: Vec::new(),
         }
     }
@@ -120,10 +120,10 @@ pub struct CommitteeTracker {
     committee_size: usize,
     ntrials: usize,
     ntrials_subopt: usize,
-    mean_regret: MeanSD,
-    mean_subopt_regret: MeanSD,
+    mean_regret: Variance,
+    mean_subopt_regret: Variance,
     /// Regret under each configured welfare function, by column name.
-    welfare_regret: Vec<(String, MeanSD)>,
+    welfare_regret: Vec<(String, Variance)>,
     /// The elected committee's candidate indices (scratch, `committee_size`).
     committee: Vec<usize>,
     /// The committee's welfare per welfare function (scratch).
@@ -142,11 +142,11 @@ impl CommitteeTracker {
             committee_size,
             ntrials: 0,
             ntrials_subopt: 0,
-            mean_regret: MeanSD::default(),
-            mean_subopt_regret: MeanSD::default(),
+            mean_regret: Variance::new(),
+            mean_subopt_regret: Variance::new(),
             welfare_regret: welfare
                 .iter()
-                .map(|w| (w.colname(), MeanSD::default()))
+                .map(|w| (w.colname(), Variance::new()))
                 .collect(),
             committee: Vec::with_capacity(committee_size),
             welfare_values: vec![0.0; welfare.len()],
@@ -164,10 +164,10 @@ impl CommitteeTracker {
         let regret =
             winners.iter().map(|w| sim.regrets[w.cand]).sum::<f64>() / winners.len() as f64;
         self.ntrials += 1;
-        self.mean_regret.update(regret);
+        self.mean_regret.add(regret);
         if regret > 0.0 {
             self.ntrials_subopt += 1;
-            self.mean_subopt_regret.update(regret);
+            self.mean_subopt_regret.add(regret);
         }
 
         let welfare = welfare.map(|eval| {
@@ -180,7 +180,7 @@ impl CommitteeTracker {
                 .enumerate()
                 .map(|(i, (&value, (colname, stats)))| {
                     let regret = eval.regret(i, value);
-                    stats.update(regret);
+                    stats.add(regret);
                     (colname.clone(), MethodWelfare { value, regret })
                 })
                 .collect()
@@ -208,7 +208,7 @@ impl CommitteeTracker {
             self.method.name(),
             self.colname(),
             self.mean_regret.mean(),
-            self.mean_regret.sstdev(),
+            self.mean_regret.sample_variance().sqrt(),
             frac_suboptimal,
             self.mean_subopt_regret.mean(),
         )
@@ -220,8 +220,8 @@ impl CommitteeTracker {
             colname: self.colname(),
             ntrials: self.ntrials,
             ntrials_subopt: self.ntrials_subopt,
-            mean_regret: self.mean_regret,
-            mean_subopt_regret: self.mean_subopt_regret,
+            mean_regret: self.mean_regret.clone(),
+            mean_subopt_regret: self.mean_subopt_regret.clone(),
             welfare_regret: self.welfare_regret.clone(),
         }
     }
@@ -235,11 +235,11 @@ pub struct SendableMethodReport {
     pub colname: String,
     pub ntrials: usize,
     pub ntrials_subopt: usize,
-    pub mean_regret: MeanSD,
-    pub mean_subopt_regret: MeanSD,
+    pub mean_regret: Variance,
+    pub mean_subopt_regret: Variance,
     /// Regret under each `committee_welfare` function, by column name. Empty
     /// for single-winner methods and when no welfare is configured.
-    pub welfare_regret: Vec<(String, MeanSD)>,
+    pub welfare_regret: Vec<(String, Variance)>,
 }
 
 impl SendableMethodReport {
@@ -247,13 +247,13 @@ impl SendableMethodReport {
         assert!(self.name == other.name && self.colname == other.colname);
         self.ntrials += other.ntrials;
         self.ntrials_subopt += other.ntrials_subopt;
-        self.mean_regret += other.mean_regret;
-        self.mean_subopt_regret += other.mean_subopt_regret;
+        self.mean_regret.merge(&other.mean_regret);
+        self.mean_subopt_regret.merge(&other.mean_subopt_regret);
         for ((name, stats), (other_name, other_stats)) in
             self.welfare_regret.iter_mut().zip(&other.welfare_regret)
         {
             assert_eq!(name, other_name);
-            *stats += *other_stats;
+            stats.merge(other_stats);
         }
     }
 
@@ -264,7 +264,7 @@ impl SendableMethodReport {
             self.name,
             self.colname,
             self.mean_regret.mean(),
-            self.mean_regret.sstdev(),
+            self.mean_regret.sample_variance().sqrt(),
             frac_suboptimal,
             self.mean_subopt_regret.mean(),
             self.ntrials,
@@ -273,8 +273,79 @@ impl SendableMethodReport {
             println!(
                 "    {name} welfare regret: {}, σ: {}",
                 stats.mean(),
-                stats.sstdev()
+                stats.sample_variance().sqrt()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_abs_diff_eq;
+
+    /// A report on trials with these regrets, as one worker would send it.
+    fn report(regrets: &[f64]) -> SendableMethodReport {
+        let stats = |values: &mut dyn Iterator<Item = f64>| {
+            let mut v = Variance::new();
+            values.for_each(|x| v.add(x));
+            v
+        };
+        let all = stats(&mut regrets.iter().copied());
+        SendableMethodReport {
+            name: "method".to_string(),
+            colname: "col".to_string(),
+            ntrials: regrets.len(),
+            ntrials_subopt: regrets.iter().filter(|&&r| r > 0.0).count(),
+            mean_regret: all.clone(),
+            mean_subopt_regret: stats(&mut regrets.iter().copied().filter(|&r| r > 0.0)),
+            welfare_regret: vec![("pav".to_string(), all)],
+        }
+    }
+
+    fn assert_same_stats(got: &Variance, want: &Variance) {
+        assert_eq!(got.len(), want.len());
+        assert_abs_diff_eq!(got.mean(), want.mean(), epsilon = 1e-12);
+        assert_abs_diff_eq!(
+            got.sample_variance(),
+            want.sample_variance(),
+            epsilon = 1e-12
+        );
+    }
+
+    /// Combining the reports of separate batches gives the statistics of all
+    /// their trials at once, which is how the worker threads' results add up.
+    #[test]
+    fn combining_reports_matches_one_report_over_every_trial() {
+        let all = [0.0, 0.3, 1.2, 0.0, 0.7, 2.5, 0.1, 0.0, 0.9];
+        let whole = report(&all);
+        let mut combined = report(&all[..2]);
+        for batch in [&all[2..6], &all[6..]] {
+            combined.combine(&report(batch));
+        }
+        assert_eq!(combined.ntrials, whole.ntrials);
+        assert_eq!(combined.ntrials_subopt, whole.ntrials_subopt);
+        assert_same_stats(&combined.mean_regret, &whole.mean_regret);
+        assert_same_stats(&combined.mean_subopt_regret, &whole.mean_subopt_regret);
+        assert_same_stats(&combined.welfare_regret[0].1, &whole.welfare_regret[0].1);
+    }
+
+    #[test]
+    fn combining_with_an_empty_report_changes_nothing() {
+        let regrets = [0.4, 0.0, 1.5];
+        let mut combined = report(&regrets);
+        combined.combine(&report(&[]));
+        assert_same_stats(&combined.mean_regret, &report(&regrets).mean_regret);
+    }
+
+    /// With fewer than two samples there's no standard deviation, and with
+    /// none no mean: the summaries print NaN rather than a misleading 0.
+    #[test]
+    fn too_few_samples_give_nan() {
+        let one = report(&[0.5]);
+        assert_eq!(one.mean_regret.mean(), 0.5);
+        assert!(one.mean_regret.sample_variance().is_nan());
+        let none = report(&[0.0]); // optimal, so no suboptimal regrets at all
+        assert!(none.mean_subopt_regret.mean().is_nan());
     }
 }
