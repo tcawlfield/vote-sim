@@ -85,10 +85,10 @@ impl MethodSim for MultivoteSim {
             for _ in 0..self.p.votes {
                 let mut max_score = self.cand_scores[0];
                 let mut best_cand = 0;
-                for i in 1..sim.ncand {
-                    if self.cand_scores[i] > max_score {
+                for (i, &score) in self.cand_scores.iter().enumerate().skip(1) {
+                    if score > max_score {
                         best_cand = i;
-                        max_score = self.cand_scores[i];
+                        max_score = score;
                     }
                 }
                 self.tallies[best_cand] += 1;
