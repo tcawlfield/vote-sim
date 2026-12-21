@@ -24,6 +24,20 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # The library without `batch` (threads, Arrow/Parquet), as a browser app would
+  # use it. `--all-features` above never turns `batch` off.
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p mcelect --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test -p mcelect --no-default-features
+
   python:
     runs-on: ubuntu-latest
     steps:
