@@ -5,28 +5,44 @@ authors.workspace = true
 edition.workspace = true
 
 [features]
+default = ["batch"]
+# Multi-threaded batch runs with Arrow/Parquet output (`run_sims`, `simulate`).
+# Turn it off (`--no-default-features`) to build for wasm32-unknown-unknown,
+# which has neither threads nor Parquet's compression codecs.
+batch = [
+    "dep:parquet",
+    "dep:arrow-array",
+    "dep:arrow-schema",
+    "dep:average",
+    "dep:serde_arrow",
+    "dep:work-queue",
+    "rand/thread_rng",
+]
 # JSON Schema for `Config`, used by the Python bindings to check their models.
 schema = ["dep:schemars"]
 
 [dependencies]
 schemars = { version = "1", optional = true }
-rand = "0.10"
+# No `thread_rng` (and so no getrandom) outside `batch`: the library itself
+# only uses seeded generators, which is what lets it build for WASM.
+rand = { version = "0.10", default-features = false, features = ["std", "std_rng"] }
 ndarray = "0.17"
 rand_distr = "0.6"
-parquet = "60"
-arrow-array = "60"
-arrow-schema = "60"
-average = { version = "0.17", default-features = false, features = ["std"] }
+parquet = { version = "60", optional = true }
+arrow-array = { version = "60", optional = true }
+arrow-schema = { version = "60", optional = true }
+average = { version = "0.17", default-features = false, features = ["std"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.1"
 strum_macros = "0.28"
 log = { version = "0.4.27", features = ["release_max_level_info"] }
-work-queue = "0.1.4"
-serde_arrow = { version = "0.15", features = ["arrow-60"] }
+work-queue = { version = "0.1.4", optional = true }
+serde_arrow = { version = "0.15", features = ["arrow-60"], optional = true }
 
 [dev-dependencies]
 approx = "0.7.0"
+rand = "0.10"
 criterion = { version = "0.8", features = ["html_reports"] }
 tempfile = "3"
 

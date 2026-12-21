@@ -6,13 +6,18 @@ for concepts (considerations, utilities, VSE) and NOTES.md for naming and the to
 ## Layout
 
 - `crates/mcelect` — the library: config, considerations (utility generators), voting
-  methods, runner, Arrow/Parquet output.
+  methods, runner, Arrow/Parquet output. The threaded runner and Arrow/Parquet sit behind
+  the default `batch` feature; without it the library builds for
+  `wasm32-unknown-unknown`, so code outside `batch` must not spawn threads or use
+  `rand::rng()`.
 - `crates/mcelect-cli` — thin clap wrapper; reads a TOML/YAML config, writes Parquet.
 - `crates/mcelect-py` — PyO3/maturin bindings (`mcelect.simulate`, `load_config`) plus
   pydantic config models in `python/mcelect/config.py`.
 - `configs/` — example configs. The Python tests round-trip every one of them, so a new or
   changed config must stay valid.
 - `results/`, `study/` — analysis notebooks; not part of the build.
+- `design_docs/` — plans for larger features, with their step lists and open questions.
+  Update the checkboxes as steps land.
 
 ## Architecture notes
 
@@ -38,6 +43,10 @@ cargo fmt --all -- --check                                # pre-commit hook
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features                                 # these three = pre-push hook
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features   # CI also checks this
+
+# The library without `batch`, as the browser build uses it (CI job `wasm`)
+cargo clippy -p mcelect --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+cargo test -p mcelect --no-default-features
 
 # Python bindings (not in default-members; always use -p or maturin)
 cargo clippy -p mcelect-py --all-targets --features pyo3/extension-module -- -D warnings

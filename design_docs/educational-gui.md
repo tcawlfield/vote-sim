@@ -1,0 +1,77 @@
+# Educational GUI
+
+Status: in progress. Step 1 done on `feature/wasm-build`.
+
+## Goals
+
+Two mostly separate goals:
+
+1. **How voting methods work.** Candidates and voters are dots in a 2-D issue
+   space (the `Electorate` consideration, like a political compass). A ballot
+   table sits beside the space; hovering a voter highlights and scrolls to their
+   ballot. A panel shows how the method turns ballots into a winner. Users drag
+   candidates and voter factions around and watch the ballots and winner change.
+   Yee diagrams extend this: pick a faction or a candidate and color the space
+   behind the dots by who would win if that thing moved there.
+2. **How the simulation works.** Show the (perceived) utility matrix with the
+   hovered voter's row and the candidates' columns highlighted, and how each row
+   becomes a ballot. Then add considerations beyond 2-D factions, one at a time.
+
+Single-winner only, to start.
+
+Prior art: Nicky Case's "To Build a Better Ballot" (2-D drag, ballots, tallies);
+Ka-Ping Yee's diagrams. This app adds more methods, real utilities, Yee regions
+per method, and the "behind the scenes" view.
+
+## Decisions
+
+- **egui/eframe compiled to WASM, served as a static page.** mcelect runs in the
+  page directly; immediate mode suits "recompute on every drag". Costs: a few MB
+  download, canvas text, weak accessibility, awkward long prose. If this grows
+  into an essay with interactive figures, an HTML/JS page with mcelect as its
+  WASM engine is the fallback; the library work below serves either.
+- **A crate in this workspace** (`crates/mcelect-gui`), outside
+  `default-members` like `mcelect-py`, so the library and its first GUI
+  consumer change in the same PRs and plain `cargo test` stays fast. Move it
+  to its own repo only if mcelect gets a stable published API or the GUI gets
+  its own contributors or releases.
+- **mcelect's `batch` feature** (default on) holds the threaded runner and
+  Arrow/Parquet output. The GUI depends on mcelect with
+  `default-features = false`.
+- Scenario state in the URL fragment, so a link reproduces a setup.
+
+## Steps
+
+1. [x] Build mcelect for `wasm32-unknown-unknown`: `batch` feature gating
+   `run`, `run_multi`, `runner`, `method_tracker`, `cov_matrix` and
+   `out_types::arrow`; `rand` without `thread_rng` (no getrandom) outside
+   `batch`. CI job `wasm` checks it.
+2. [ ] Fixed-layout elections: the caller supplies voter and candidate
+   positions and gets a `Sim` whose utilities come from the same
+   distance-to-utility formula `Electorate` uses.
+3. [ ] Bare eframe app: draggable candidates and voters, Plurality and
+   Approval, ballot table with hover-to-highlight, winner.
+4. [ ] `Explain` trait: an optional per-method trace, kept off the election
+   path. A few display kinds should cover every method:
+   - tallies (Plurality, Approval, Range, Borda)
+   - elimination rounds (IRV, BTR-IRV)
+   - pairwise matrix with the Smith set (Minimax, Ranked Pairs)
+   - scores then runoff (STAR)
+5. [ ] Yee regions for a selected faction or candidate.
+6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
+   other considerations.
+
+## Open questions
+
+- **Yee diagram cost.** A 200×200 grid is 40,000 elections per method per
+  drag. Plan: coarse-to-fine (refine only cells whose neighbors differ), in a
+  web worker. WASM threads need COOP/COEP headers, which GitHub Pages can't
+  set, so assume one worker.
+- **Ties** are settled by `tie_rng`, seeded from the column name, so redraws
+  are stable; tie regions may look speckled. Explain in a tooltip?
+- **Strategic methods** need a poll: run the honest pre-poll on the same
+  layout, as the runner does.
+- **Layout**: space on the left; ballots above the explanation on the right;
+  method picker on top. To be tried, not settled.
+- Should the GUI ever run many trials (VSE for a configuration)? That would
+  mean exposing `TrialRunner` outside `batch`.
