@@ -293,6 +293,10 @@ class Electorate(_Variant):
     candidate_distribution: PositionDistribution | None = None
     """How candidates scatter around their faction's center. Rust default:
     "Gaussian"."""
+    symmetric_voters: bool | None = None
+    """Draw voters in mirrored pairs: each odd-numbered voter joins the previous
+    voter's faction, at the opposite side of its ``voter_center``. Rust default:
+    false."""
     factions: list[Faction]
 
 
