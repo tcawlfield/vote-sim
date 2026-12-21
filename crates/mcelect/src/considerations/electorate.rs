@@ -5,7 +5,7 @@
 
 use super::ConsiderationSim;
 use crate::{out_types::ElectorateInfo, sim::Sim};
-use ndarray::{Array2, ArrayViewMut1};
+use ndarray::{Array2, ArrayView2, ArrayViewMut1};
 use rand::{Rng, RngExt as _};
 use rand_distr::StandardNormal;
 
@@ -28,6 +28,12 @@ pub struct Electorate {
     /// default), or uniformly within `candidate_spread` of it.
     #[serde(default)]
     pub candidate_distribution: PositionDistribution,
+    /// Draw voters in mirrored pairs: each odd-numbered voter joins the previous
+    /// voter's faction, at the opposite side of its `voter_center`. Every
+    /// faction's voters then average exactly to its center (when it has an even
+    /// count, as it always does when `nvtr` is even). Defaults to false.
+    #[serde(default)]
+    pub symmetric_voters: bool,
     /// List of the separate factions.
     pub factions: Vec<Faction>,
 }
@@ -152,11 +158,19 @@ impl DistanceFunction {
     }
 }
 
+/// The per-election state of an [`Electorate`].
+///
+/// After each election it holds every voter's and candidate's position and
+/// faction, for callers that want to show them. Positions come only from the
+/// RNG draws and the faction centers, so re-running an election with the same
+/// seed after moving a center gives the same offsets, translated -- what lets
+/// a GUI drag a faction or a candidate without the other dots jumping.
 #[derive(Debug)]
 pub struct ElectorateSim {
     dims: usize,
     distance_scaling: DistanceFunction,
     cand_distribution: PositionDistribution,
+    symmetric_voters: bool,
     factions: Vec<Faction>,
     /// Inclusive cumulative sum of `popularity`; last entry is `total_popularity`.
     popularity_cdf: Vec<f64>,
@@ -169,8 +183,10 @@ pub struct ElectorateSim {
     in_group_like: Vec<f64>,
     /// How many voters were drawn into each faction this trial.
     faction_voters: Vec<u32>,
-    /// Position of some voter in issue space (scratch vector, reused for every voter).
-    vtr_pos: Vec<f64>,
+    /// Voter positions in issue space (`nvtr` x `dims`).
+    vtr_positions: Array2<f64>,
+    /// Faction index of each voter.
+    vtr_factions: Vec<usize>,
 }
 
 impl Electorate {
@@ -233,6 +249,7 @@ impl Electorate {
             dims: self.dimensions,
             distance_scaling: self.distance_function.clone(),
             cand_distribution: self.candidate_distribution,
+            symmetric_voters: self.symmetric_voters,
             factions: self.factions.clone(),
             popularity_cdf,
             total_popularity: ttl_popularity,
@@ -240,7 +257,8 @@ impl Electorate {
             cand_factions: vec![0; sim.ncand],
             in_group_like: vec![0.0f64; sim.ncand],
             faction_voters: vec![0; self.factions.len()],
-            vtr_pos: vec![0.0f64; self.dimensions],
+            vtr_positions: Array2::zeros((sim.nvtr, self.dimensions)),
+            vtr_factions: vec![0; sim.nvtr],
         }
     }
 }
@@ -269,26 +287,44 @@ impl ConsiderationSim for ElectorateSim {
         log::debug!("faction candidate positions:\n{}", self.cand_positions);
 
         // Voters: each is assigned a faction weighted by popularity, drawn around
-        // that faction's center, then scored against every candidate.
+        // that faction's center, then scored against every candidate. With
+        // `symmetric_voters`, each odd-numbered voter instead mirrors the one
+        // before it through that voter's faction center, drawing nothing.
+        assert_eq!(
+            nvtr,
+            self.vtr_factions.len(),
+            "scores sized for another Sim"
+        );
         self.faction_voters.fill(0);
-        for mut vtr_scores in scores.rows_mut() {
-            let r = rng.random_range(0.0..self.total_popularity);
-            let vfac = self.popularity_cdf.partition_point(|&c| c <= r);
+        for (ivtr, mut vtr_scores) in scores.rows_mut().into_iter().enumerate() {
+            let mirror = self.symmetric_voters && ivtr % 2 == 1;
+            let vfac = if mirror {
+                self.vtr_factions[ivtr - 1]
+            } else {
+                let r = rng.random_range(0.0..self.total_popularity);
+                self.popularity_cdf.partition_point(|&c| c <= r)
+            };
+            self.vtr_factions[ivtr] = vfac;
             self.faction_voters[vfac] += 1;
             let faction = &self.factions[vfac];
-            for (pos, &c) in self.vtr_pos.iter_mut().zip(&faction.voter_center) {
-                let z: f64 = rng.sample(StandardNormal);
-                *pos = c + z * faction.voter_spread;
+            for (d, &c) in faction.voter_center.iter().enumerate() {
+                self.vtr_positions[(ivtr, d)] = if mirror {
+                    2.0 * c - self.vtr_positions[(ivtr - 1, d)]
+                } else {
+                    let z: f64 = rng.sample(StandardNormal);
+                    c + z * faction.voter_spread
+                };
             }
+            let vtr_pos = self.vtr_positions.row(ivtr);
             if nvtr < 50 {
-                log::debug!("Voter faction={} pos={:?}", vfac, self.vtr_pos);
+                log::debug!("Voter faction={} pos={}", vfac, vtr_pos);
             }
             for icand in 0..ncand {
                 let dist_sq: f64 = self
                     .cand_positions
                     .row(icand)
                     .iter()
-                    .zip(&self.vtr_pos)
+                    .zip(&vtr_pos)
                     .map(|(&cp, &vp)| (cp - vp).powi(2))
                     .sum();
                 let mut utility = self.distance_scaling.utility(dist_sq);
@@ -318,6 +354,29 @@ impl ConsiderationSim for ElectorateSim {
 }
 
 impl ElectorateSim {
+    /// Each voter's position in the last election, one row per voter.
+    pub fn voter_positions(&self) -> ArrayView2<'_, f64> {
+        self.vtr_positions.view()
+    }
+
+    /// Each voter's faction (an index into `Electorate::factions`) in the last
+    /// election.
+    pub fn voter_factions(&self) -> &[usize] {
+        &self.vtr_factions
+    }
+
+    /// Each candidate's position in the last election, one row per candidate.
+    pub fn candidate_positions(&self) -> ArrayView2<'_, f64> {
+        self.cand_positions.view()
+    }
+
+    /// Each candidate's faction in the last election. Candidates are dealt to
+    /// factions round-robin from a random start, so with as many candidates as
+    /// factions, every faction has exactly one.
+    pub fn candidate_factions(&self) -> &[usize] {
+        &self.cand_factions
+    }
+
     pub fn make_faction_info(
         &self,
         premade_positions: Vec<Vec<f64>>,
@@ -465,6 +524,7 @@ mod tests {
             dimensions,
             distance_function: DistanceFunction::NegativeEuclidean,
             candidate_distribution: PositionDistribution::Gaussian,
+            symmetric_voters: false,
             factions,
         }
     }
@@ -565,6 +625,7 @@ mod tests {
             dimensions: 2,
             distance_function: DistanceFunction::NegativeEuclidean,
             candidate_distribution: PositionDistribution::Gaussian,
+            symmetric_voters: false,
             factions: vec![Faction {
                 voter_spread: 0.0,
                 candidate_spread: Some(3.0),
@@ -596,6 +657,7 @@ mod tests {
             dimensions: 2,
             distance_function: DistanceFunction::NegativeEuclidean,
             candidate_distribution: PositionDistribution::Gaussian,
+            symmetric_voters: false,
             factions: vec![
                 Faction {
                     in_group_likability_ceiling: 5.0,
@@ -627,11 +689,163 @@ mod tests {
     }
 
     #[test]
+    fn symmetric_voters_defaults_to_false() {
+        let parse = |extra: &str| -> Electorate {
+            serde_json::from_str(&format!(
+                r#"{{"dimensions": 1, {extra} "factions": [{{"popularity": 1.0, "voter_center": [0.0], "voter_spread": 1.0}}]}}"#
+            ))
+            .unwrap()
+        };
+        assert!(!parse("").symmetric_voters);
+        assert!(parse(r#""symmetric_voters": true,"#).symmetric_voters);
+    }
+
+    /// Two factions with scattered voters, and as many candidates as factions.
+    fn two_factions(symmetric_voters: bool) -> Electorate {
+        Electorate {
+            symmetric_voters,
+            ..electorate(
+                2,
+                vec![
+                    Faction {
+                        voter_spread: 1.0,
+                        candidate_spread: Some(0.5),
+                        ..faction([1.0, 2.0], 1.0)
+                    },
+                    Faction {
+                        voter_spread: 0.5,
+                        candidate_spread: Some(0.0),
+                        ..faction([-3.0, 0.5], 2.0)
+                    },
+                ],
+            )
+        }
+    }
+
+    fn run_election(params: &Electorate, nvtr: usize, seed: u64) -> (ElectorateSim, Array2<f64>) {
+        let mut esim = params.new_sim(&Sim::new(2, nvtr));
+        let mut scores = Array2::zeros((nvtr, 2));
+        esim.add_to_scores(&mut scores, &mut StdRng::seed_from_u64(seed));
+        (esim, scores)
+    }
+
+    /// Each odd-numbered voter sits opposite the one before it, in the same
+    /// faction; with an odd count the last voter is drawn on its own.
+    #[test]
+    fn symmetric_voters_come_in_mirrored_pairs() {
+        let params = two_factions(true);
+        for nvtr in [10, 11] {
+            let (esim, _) = run_election(&params, nvtr, 3);
+            let (positions, factions) = (esim.voter_positions(), esim.voter_factions());
+            for pair in 0..nvtr / 2 {
+                let (a, b) = (2 * pair, 2 * pair + 1);
+                assert_eq!(factions[a], factions[b]);
+                let center = &params.factions[factions[a]].voter_center;
+                for (d, &c) in center.iter().enumerate() {
+                    assert_abs_diff_eq!(
+                        positions[(a, d)] + positions[(b, d)],
+                        2.0 * c,
+                        epsilon = 1e-12
+                    );
+                }
+            }
+            assert_ne!(positions.row(0), positions.row(1));
+        }
+    }
+
+    /// With an even number of voters, every faction's voters average exactly to
+    /// its center.
+    #[test]
+    fn symmetric_voters_average_to_their_faction_centers() {
+        let params = two_factions(true);
+        let (esim, _) = run_election(&params, 40, 4);
+        for (ifac, faction) in params.factions.iter().enumerate() {
+            let members: Vec<usize> = (0..40)
+                .filter(|&v| esim.voter_factions()[v] == ifac)
+                .collect();
+            assert!(!members.is_empty());
+            assert_eq!(members.len() % 2, 0);
+            for (d, &c) in faction.voter_center.iter().enumerate() {
+                let mean = members
+                    .iter()
+                    .map(|&v| esim.voter_positions()[(v, d)])
+                    .sum::<f64>()
+                    / members.len() as f64;
+                assert_abs_diff_eq!(mean, c, epsilon = 1e-12);
+            }
+        }
+    }
+
+    /// The reported positions are the ones the utilities came from.
+    #[test]
+    fn reported_positions_give_the_scores() {
+        for symmetric in [false, true] {
+            let (esim, scores) = run_election(&two_factions(symmetric), 9, 5);
+            for ivtr in 0..9 {
+                for icand in 0..2 {
+                    let dist = (&esim.voter_positions().row(ivtr)
+                        - &esim.candidate_positions().row(icand))
+                        .pow2()
+                        .sum()
+                        .sqrt();
+                    assert_abs_diff_eq!(scores[(ivtr, icand)], -dist, epsilon = 1e-12);
+                }
+            }
+            let mut dealt = esim.candidate_factions().to_vec();
+            dealt.sort();
+            assert_eq!(dealt, [0, 1]);
+        }
+    }
+
+    /// Re-running with the same seed after moving one faction's centers gives
+    /// the same draws: that faction's voters and candidate move by the same
+    /// offset, and nothing else changes. A GUI relies on this to drag things.
+    #[test]
+    fn moving_a_center_with_the_same_seed_translates_its_dots() {
+        for symmetric in [false, true] {
+            let before = two_factions(symmetric);
+            let mut after = before.clone();
+            let shift = [0.25, -1.5];
+            after.factions[1].voter_center = vec![-3.0 + shift[0], 0.5 + shift[1]];
+            after.factions[1].candidate_center = Some(vec![-3.0, 0.5]);
+            after.factions[0].candidate_center = Some(vec![1.0 + shift[0], 2.0 + shift[1]]);
+
+            let (a, _) = run_election(&before, 12, 6);
+            let (b, _) = run_election(&after, 12, 6);
+            assert_eq!(a.voter_factions(), b.voter_factions());
+            assert_eq!(a.candidate_factions(), b.candidate_factions());
+            for ivtr in 0..12 {
+                let moved = a.voter_factions()[ivtr] == 1;
+                for (d, &s) in shift.iter().enumerate() {
+                    let offset = if moved { s } else { 0.0 };
+                    assert_abs_diff_eq!(
+                        b.voter_positions()[(ivtr, d)],
+                        a.voter_positions()[(ivtr, d)] + offset,
+                        epsilon = 1e-12
+                    );
+                }
+            }
+            for icand in 0..2 {
+                let moved = a.candidate_factions()[icand] == 0;
+                for (d, &s) in shift.iter().enumerate() {
+                    let offset = if moved { s } else { 0.0 };
+                    assert_abs_diff_eq!(
+                        b.candidate_positions()[(icand, d)],
+                        a.candidate_positions()[(icand, d)] + offset,
+                        epsilon = 1e-12
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn seeded_rng_makes_scores_reproducible() {
         let params = Electorate {
             dimensions: 2,
             distance_function: DistanceFunction::QGaussian2(0.5),
             candidate_distribution: PositionDistribution::Gaussian,
+            symmetric_voters: false,
             factions: vec![
                 Faction {
                     voter_spread: 1.0,

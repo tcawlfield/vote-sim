@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Step 1 done on `feature/wasm-build`.
+Status: in progress. Steps 1 and 2 done.
 
 ## Goals
 
@@ -39,6 +39,18 @@ per method, and the "behind the scenes" view.
   Arrow/Parquet output. The GUI depends on mcelect with
   `default-features = false`.
 - Scenario state in the URL fragment, so a link reproduces a setup.
+- **The GUI's scene is an `Electorate`** with as many factions as
+  candidates: each faction pairs one candidate (`candidate_center`,
+  `candidate_spread` 0) with a voter cloud (`voter_center`, `voter_spread`,
+  `popularity`, possibly 0). Dragging a candidate edits its
+  `candidate_center`; dragging a cloud edits `voter_center`; the seed stays
+  put. Candidates are dealt to factions from a random start, so the GUI maps
+  candidate to faction (and so to color) with `candidate_factions()`.
+- **A classic Yee diagram** has one faction with nonzero popularity, and
+  scans that faction's `voter_center` with its `candidate_center` held
+  fixed.
+- **At most 64 voters** (selectable), to keep the ballot table readable and
+  the Yee scans fast.
 
 ## Steps
 
@@ -46,9 +58,12 @@ per method, and the "behind the scenes" view.
    `run`, `run_multi`, `runner`, `method_tracker`, `cov_matrix` and
    `out_types::arrow`; `rand` without `thread_rng` (no getrandom) outside
    `batch`. CI job `wasm` checks it.
-2. [ ] Fixed-layout elections: the caller supplies voter and candidate
-   positions and gets a `Sim` whose utilities come from the same
-   distance-to-utility formula `Electorate` uses.
+2. [x] Fixed-layout elections, through `Electorate` itself rather than a new
+   API. A seeded `Sim::election` draws the same offsets each time, so moving
+   a center only translates its dots (tested). `ElectorateSim` now reports
+   `voter_positions`, `voter_factions`, `candidate_positions` and
+   `candidate_factions`. New option `symmetric_voters` draws voters in
+   mirrored pairs, so each faction's voters average exactly to its center.
 3. [ ] Bare eframe app: draggable candidates and voters, Plurality and
    Approval, ballot table with hover-to-highlight, winner.
 4. [ ] `Explain` trait: an optional per-method trace, kept off the election
