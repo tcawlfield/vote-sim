@@ -3,6 +3,7 @@
 ## To-Do
 
 * Strategic voting improvements
+  * Use the full ranking for strategies. Fix Borda's strategy issue with rank_top_n at the same time.
   * Allow a fraction of the population to be strategic.
   * Allow a political faction to be more strategic than another.
     * Under different methods, how much are strategic voters wrongly rewarded?

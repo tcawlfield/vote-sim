@@ -99,9 +99,9 @@ impl Method {
             Method::Range(m) => m.validate(),
             Method::Multivote(m) => m.validate(),
             Method::STAR(m) => m.validate(),
+            Method::Borda(m) => m.validate(),
             Method::Plurality(_)
             | Method::InstantRunoff(_)
-            | Method::Borda(_)
             | Method::RP(_)
             | Method::BtrIrv(_)
             | Method::MM(_) => Ok(()),

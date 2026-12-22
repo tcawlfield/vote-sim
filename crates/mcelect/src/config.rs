@@ -383,7 +383,8 @@ mod tests {
 
     /// Method parameters with no sensible election behind them. Range and STAR
     /// with fewer than 2 scores, or zero Multivote votes, used to run and
-    /// report meaningless results.
+    /// report meaningless results; strategic Borda with `rank_top_n` below the
+    /// number of candidates overflowed.
     #[test]
     fn invalid_method_parameters_fail_validation() {
         let cases = [
@@ -398,6 +399,10 @@ mod tests {
             (
                 r#"Multivote = { strat = "Honest", votes = 0, spread_fact = 1.0 }"#,
                 "Multivote needs votes >= 1, not 0",
+            ),
+            (
+                r#"Borda = { strat = "Strategic", rank_top_n = 2 }"#,
+                "Borda's rank_top_n (here 2) needs strat = Honest",
             ),
         ];
         for (entry, err) in cases {

@@ -346,7 +346,8 @@ class Borda(_Variant):
     strat: Strategy | None = None
     """Rust default: "Honest"."""
     rank_top_n: NonNegativeInt | None = None
-    """Rank only each voter's top N candidates. Rust default: rank all."""
+    """Rank only each voter's top N candidates; honest ballots only. Rust
+    default: rank all."""
     colname: str | None = None
 
 

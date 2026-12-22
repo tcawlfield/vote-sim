@@ -43,6 +43,7 @@ pub struct Borda {
     /// The number of candidates that are ranked on each ballot. This limits
     /// the preference information expressed on the voters' ballots. But it
     /// can be considered for small groups wanting a simplified voting method.
+    /// Honest ballots only.
     #[serde(default = "default_none")]
     pub rank_top_n: Option<usize>,
     /// Replaces the default output column name; see [`ColName`].
@@ -65,6 +66,17 @@ pub struct BordaSim {
 }
 
 impl Borda {
+    /// Check the parameters: strategic ballots always rank every candidate, so
+    /// `rank_top_n` is for honest ones only.
+    pub fn validate(&self) -> Result<(), String> {
+        if let (Strategy::Strategic, Some(n)) = (self.strat, self.rank_top_n) {
+            return Err(format!(
+                "Borda's rank_top_n (here {n}) needs strat = Honest"
+            ));
+        }
+        Ok(())
+    }
+
     /// The output column name for this method's results: the configured
     /// `colname`, or else the method's default.
     pub fn colname(&self) -> String {
@@ -296,5 +308,18 @@ mod tests {
             strategic.ballots,
             Ballots::Scores(ndarray::array![[2, 1, 0], [0, 1, 2]])
         );
+    }
+
+    #[test]
+    fn only_honest_ballots_can_rank_just_the_top_n() {
+        let borda = |strat, rank_top_n| Borda {
+            strat,
+            rank_top_n,
+            colname: ColName::default(),
+        };
+        assert!(borda(Strategy::Honest, Some(2)).validate().is_ok());
+        assert!(borda(Strategy::Honest, None).validate().is_ok());
+        assert!(borda(Strategy::Strategic, None).validate().is_ok());
+        assert!(borda(Strategy::Strategic, Some(2)).validate().is_err());
     }
 }
