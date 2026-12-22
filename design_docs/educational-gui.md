@@ -121,11 +121,11 @@ per method, and the "behind the scenes" view.
      circles around the hovered voter.
 5. [x] Yee regions for a selected faction or candidate (`yee.rs`): the
    "Yee map" menu picks a faction's voter center or a candidate, and each
-   point of a 129 × 129 lattice is colored by who would win if it moved
-   there, the seed and everything else staying put. Coarse to fine: a 9 × 9
-   pass, then at each finer spacing only points whose coarser corners
+   point of a 257 × 257 lattice is colored by who would win if it moved
+   there, the seed and everything else staying put. Coarse to fine: a
+   17 × 17 pass, then at each finer spacing only points whose coarser corners
    disagree get an election (an island inside one coarse cell can be
-   missed). That's about 1,000 elections instead of 16,641, some 4 ms
+   missed). That's about 2,000 elections instead of 66,049, some 10 ms
    natively at 30 voters, so no web worker: `YeeMap::refine` runs for up to
    12 ms a frame and resumes in the next. While anything is dragged the map
    is hidden; on release it's recomputed if the scene changed. Drawn as a

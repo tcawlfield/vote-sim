@@ -14,10 +14,12 @@
 
 use crate::scene::Scene;
 
-/// Points per side: 128 cells' worth.
-pub const SIDE: usize = 129;
-/// The spacing, in lattice steps, of the first and coarsest pass.
+/// Points per side. `SIDE - 1` must be a multiple of [`COARSE`].
+pub const SIDE: usize = 257;
+/// The spacing, in lattice steps, of the first and coarsest pass. Passes
+/// halve it down to 1, so it must be a power of 2.
 const COARSE: usize = 16;
+const _: () = assert!((SIDE - 1).is_multiple_of(COARSE) && COARSE.is_power_of_two());
 
 /// What a Yee map moves around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,13 +240,14 @@ mod tests {
         assert_eq!(map.winner_at(0, 0), Some(0));
         assert_eq!(map.winner_at(SIDE - 1, 0), None, "not reached yet");
 
-        // The rest of the first pass (9 by 9 points), and one more election.
-        let mut budget = 82;
+        // The rest of the first pass, and one more election.
+        let first_pass = ((SIDE - 1) / COARSE + 1).pow(2);
+        let mut budget = first_pass + 1;
         map.refine(|| {
             budget -= 1;
             budget > 1
         });
-        assert_eq!(map.elections(), 82);
+        assert_eq!(map.elections(), first_pass + 1);
         // The second pass has started; its points show their cell's corner.
         assert_eq!(map.winner_at(SIDE - 2, 1), Some(1));
 
