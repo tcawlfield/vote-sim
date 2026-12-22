@@ -9,8 +9,11 @@ use super::ColName;
 use super::condorcet_util::{CandPair, find_candidate_pairoffs};
 use super::explain::{Lock, pairwise_preferences};
 use super::results::{Standings, Strategy};
+use super::tallies::tie_rng;
 use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
+use rand::RngExt as _;
+use rand::rngs::StdRng;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -33,6 +36,8 @@ pub struct RPSim {
     /// Scratch space for following locked pairs.
     stack: Vec<usize>,
     seen: Vec<bool>,
+    /// Settles ties for first; see [`tie_rng`].
+    tie_rng: StdRng,
     standings: Standings,
 }
 
@@ -54,6 +59,7 @@ impl RP {
             placed: vec![false; sim.ncand],
             stack: Vec::with_capacity(sim.ncand),
             seen: vec![false; sim.ncand],
+            tie_rng: tie_rng(&self.colname()),
             standings: Standings::with_capacity(sim.ncand),
         }
     }
@@ -71,7 +77,16 @@ impl MethodSim for RPSim {
         self.standings.clear();
         self.placed.fill(false);
         for place in 0..sim.ncand - 1 {
-            let winner = self.find_winner(None);
+            self.lock_pairs(None);
+            // Ties can leave several unbeaten. As in the tally methods, a coin
+            // settles a tie for first; lower places go in candidate order.
+            let nunbeaten = self.unbeaten().count();
+            let pick = if place == 0 && nunbeaten > 1 {
+                self.tie_rng.random_range(0..nunbeaten)
+            } else {
+                0
+            };
+            let winner = self.unbeaten().nth(pick).expect("someone unbeaten");
             self.standings.push(winner, (sim.ncand - 1 - place) as f64);
             self.placed[winner] = true;
             self.pairs
@@ -89,7 +104,7 @@ impl MethodSim for RPSim {
         find_candidate_pairoffs(&mut self.pairs, sim);
         self.pairs.sort_by_key(|p| -p.margin);
         let mut locks = Vec::with_capacity(self.pairs.len());
-        self.find_winner(Some(&mut locks));
+        self.lock_pairs(Some(&mut locks));
         Explanation {
             pairwise: Some(pairwise_preferences(sim)),
             locks,
@@ -107,11 +122,10 @@ impl MethodSim for RPSim {
 }
 
 impl RPSim {
-    /// The winner among the candidates not yet placed, from `self.pairs`
-    /// (theirs, sorted strongest first): each pair is locked in unless it's a
-    /// tie or would close a cycle, and the winner is the one no locked pair
-    /// beats. Records each pair's fate in `locks`, if given.
-    fn find_winner(&mut self, mut locks: Option<&mut Vec<Lock>>) -> usize {
+    /// Lock in `self.pairs` (those of the candidates not yet placed, sorted
+    /// strongest first) into `self.beats`: each pair unless it's a tie or would
+    /// close a cycle. Records each pair's fate in `locks`, if given.
+    fn lock_pairs(&mut self, mut locks: Option<&mut Vec<Lock>>) {
         debug!("Pairs: {:?}", self.pairs);
         self.beats.fill(false);
         for p in &self.pairs {
@@ -140,12 +154,13 @@ impl RPSim {
                 });
             }
         }
-        // The locked pairs make no cycle, so someone is unbeaten. Ties left
-        // several unbeaten; then the first in candidate order wins.
-        let beats = &self.beats;
+    }
+
+    /// The candidates not yet placed whom no locked pair beats, in candidate
+    /// order. The locked pairs make no cycle, so there's at least one.
+    fn unbeaten(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.placed.len())
-            .find(|&icand| !self.placed[icand] && !beats.column(icand).iter().any(|&b| b))
-            .expect("someone unbeaten")
+            .filter(|&icand| !self.placed[icand] && !self.beats.column(icand).iter().any(|&b| b))
     }
 }
 
@@ -342,29 +357,53 @@ mod tests {
     }
 
     /// A tie locks nothing in. With A and B tied and both beating C, both are
-    /// unbeaten, and the first in candidate order wins.
+    /// unbeaten: a coin picks the winner, and the other comes second.
     #[test]
     fn tied_pairs_are_never_locked_in() {
         let sim = sim_from_margins(3, &[(0, 2, 2), (1, 2, 2)]);
-        let explanation = rp(&sim).explain(&sim, None);
+        let mut method = rp(&sim);
+        let explanation = method.explain(&sim, None);
         let fates: Vec<(usize, usize, bool)> = explanation
             .locks
             .iter()
             .map(|l| (l.winner, l.loser, l.locked))
             .collect();
         assert_eq!(fates, [(0, 2, true), (1, 2, true), (0, 1, false)]);
-        let order: Vec<usize> = explanation
-            .standings
-            .order()
-            .iter()
-            .map(|r| r.cand)
-            .collect();
-        assert_eq!(order, [0, 1, 2]);
 
-        // All tied: no pair locks in.
+        let orders: Vec<Vec<usize>> = (0..40)
+            .map(|_| {
+                method
+                    .elect(&sim, None)
+                    .order()
+                    .iter()
+                    .map(|r| r.cand)
+                    .collect()
+            })
+            .collect();
+        assert!(orders.contains(&vec![0, 1, 2]));
+        assert!(orders.contains(&vec![1, 0, 2]));
+        assert!(orders.iter().all(|o| o == &[0, 1, 2] || o == &[1, 0, 2]));
+    }
+
+    /// With every pair tied, nothing locks in and anyone can win; the rest
+    /// follow in candidate order.
+    #[test]
+    fn when_every_pair_ties_a_coin_picks_the_winner() {
         let sim = sim_from_margins(3, &[]);
-        let explanation = rp(&sim).explain(&sim, None);
-        assert!(explanation.locks.iter().all(|l| !l.locked));
-        assert_eq!(explanation.standings.winner().cand, 0);
+        let mut method = rp(&sim);
+        assert!(method.explain(&sim, None).locks.iter().all(|l| !l.locked));
+        let mut winners: Vec<usize> = (0..60)
+            .map(|_| {
+                let standings = method.elect(&sim, None);
+                let order: Vec<usize> = standings.order().iter().map(|r| r.cand).collect();
+                let mut rest = order[1..].to_vec();
+                rest.sort_unstable();
+                assert_eq!(order[1..], rest, "after the winner, candidate order");
+                order[0]
+            })
+            .collect();
+        winners.sort_unstable();
+        winners.dedup();
+        assert_eq!(winners, [0, 1, 2]);
     }
 }

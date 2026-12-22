@@ -116,8 +116,8 @@ consideration, or config field:
 - Sanity cross-check: with a single 1-D issue consideration there should be no Condorcet
   cycles.
 - Randomness: elections draw from the runner's RNG, and methods must never consume it
-  (`ties_never_change_the_elections`). Tally-based methods settle ties for first with a
-  private `tie_rng` seeded from their column name (`tallies::tie_rng`). No
+  (`ties_never_change_the_elections`). Tally-based methods and Ranked Pairs settle ties
+  for first with a private `tie_rng` seeded from their column name (`tallies::tie_rng`). No
   `rand::random()` or global RNG in library code.
 - Validation: parameter constraints go in the struct's `validate()`, which
   `Config::validate` calls and reports with the entry's position

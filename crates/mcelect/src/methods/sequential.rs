@@ -172,11 +172,20 @@ mod tests {
     }
 
     /// Ranked Pairs' standings are already found a seat at a time, so the two
-    /// ways of making it a committee agree.
+    /// ways of making it a committee agree, unless some pair ties: a tie for a
+    /// lower place goes in candidate order, but Sequential holds a fresh
+    /// election for that seat, where it's a tie for first and goes to a coin.
     #[test]
     fn sequential_ranked_pairs_matches_its_top_standings() {
         let rp: Method = serde_json::from_str(r#"{"RP": {"strat": "Honest"}}"#).unwrap();
         random_elections(|sim| {
+            let tied = sim
+                .i_beats_j_by
+                .indexed_iter()
+                .any(|((i, j), &margin)| i != j && margin == 0);
+            if tied {
+                return;
+            }
             let mut seq = Sequential(rp.clone()).new_sim(sim);
             let mut top = TopStandings(rp.clone()).new_sim(sim);
             for k in 1..sim.ncand {

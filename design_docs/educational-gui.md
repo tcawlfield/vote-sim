@@ -107,8 +107,9 @@ per method, and the "behind the scenes" view.
      list, below the ballots in a scroll area capped at 55% of the height.
    - [x] Ranked Pairs' lock test is now the textbook one: a pair is locked
      in unless it would close a cycle (its loser already beats its winner
-     through locked pairs), and tied pairs are never locked; among several
-     unbeaten candidates the first in candidate order wins. Before, a pair
+     through locked pairs), and tied pairs are never locked. A tie for first
+     among several unbeaten candidates goes to `tie_rng`, as in the tally
+     methods; lower places go in candidate order. Before, a pair
      stayed locked whenever someone was still unbeaten, which let cycles form
      below the leader and elected a different winner in about 2% of random
      elections. Checked against an independent implementation on 40,000
