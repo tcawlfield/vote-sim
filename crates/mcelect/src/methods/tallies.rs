@@ -7,6 +7,7 @@ use rand::rngs::StdRng;
 use rand::{RngExt as _, SeedableRng};
 
 use super::results::{ElectResult, Standings};
+use crate::sim::Sim;
 
 pub type Tallies = Vec<i32>;
 
@@ -38,6 +39,20 @@ pub fn tie_rng(colname: &str) -> StdRng {
             (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3)
         });
     StdRng::seed_from_u64(seed)
+}
+
+/// Each voter's favorite among the candidates not yet `eliminated`, voter by
+/// voter: whom their ballot counts for in this round of an elimination count.
+pub fn favorites_remaining<'a>(
+    sim: &'a Sim,
+    eliminated: &'a [bool],
+) -> impl Iterator<Item = usize> + 'a {
+    sim.ranks.rows().into_iter().map(|ranking| {
+        *ranking
+            .iter()
+            .find(|&&icand| !eliminated[icand])
+            .expect("someone is still standing")
+    })
 }
 
 /// Fill `standings` at the end of an elimination count: the `winner`, the

@@ -5,6 +5,7 @@ mod borda;
 mod btr_irv;
 mod colname;
 pub mod condorcet_util;
+mod explain;
 mod harmonic;
 mod instant_runoff;
 mod minimax;
@@ -24,6 +25,7 @@ mod top_standings;
 
 pub use borda::Borda;
 pub use colname::ColName;
+pub use explain::{Ballots, Explanation, Lock, Round};
 pub use harmonic::Harmonic;
 pub use instant_runoff::InstantRunoff;
 pub use multivote::Multivote;
@@ -97,9 +99,9 @@ impl Method {
             Method::Range(m) => m.validate(),
             Method::Multivote(m) => m.validate(),
             Method::STAR(m) => m.validate(),
+            Method::Borda(m) => m.validate(),
             Method::Plurality(_)
             | Method::InstantRunoff(_)
-            | Method::Borda(_)
             | Method::RP(_)
             | Method::BtrIrv(_)
             | Method::MM(_) => Ok(()),
@@ -129,6 +131,12 @@ pub trait MethodSim {
     /// the standings of the method's [`Method::honest_poll`] this trial, and is
     /// `Some` exactly when that is.
     fn elect(&mut self, sim: &Sim, poll: Option<&Standings>) -> &Standings;
+
+    /// Hold this trial's election as [`Self::elect`] does, and record how it
+    /// went: the ballots and the counts behind the standings. For showing a
+    /// single election; it allocates, and the batch runner never calls it.
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation;
+
     fn name(&self) -> String;
     fn colname(&self) -> String;
 }
@@ -188,6 +196,8 @@ pub trait MWMethodSim {
 mod tests {
     use super::*;
     use crate::considerations::{Consideration, ConsiderationSimKind};
+    use crate::methods::test_utils::random_elections;
+    use ndarray::Axis;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
 
@@ -247,5 +257,122 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `explain` holds the same election as `elect`, with a ballot for every
+    /// voter, and any totals are those ballots added up.
+    #[test]
+    fn every_explanation_matches_its_election() {
+        random_elections(|sim| {
+            for method in every_method() {
+                let poll = method
+                    .honest_poll()
+                    .map(|honest| honest.new_sim(sim).elect(sim, None).clone());
+                let standings = method.new_sim(sim).elect(sim, poll.as_ref()).clone();
+                let explanation = method.new_sim(sim).explain(sim, poll.as_ref());
+                assert_eq!(explanation.standings, standings, "{method:?}");
+                check_rounds(&explanation, &method);
+                check_pairwise(&explanation, &method, sim);
+                check_locks(&explanation, &method);
+                match &explanation.ballots {
+                    Ballots::Ranked(ranks) => {
+                        assert_eq!(ranks.nrows(), sim.nvtr, "{method:?}");
+                    }
+                    Ballots::Marks(ballots) | Ballots::Scores(ballots) => {
+                        assert_eq!(ballots.dim(), (sim.nvtr, sim.ncand), "{method:?}");
+                        let sums = ballots.sum_axis(Axis(0)).to_vec();
+                        assert_eq!(explanation.totals, Some(sums), "{method:?}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// An elimination count's rounds, one per candidate out plus the last,
+    /// each counting every ballot for a candidate still standing.
+    fn check_rounds(explanation: &Explanation, method: &Method) {
+        let rounds = &explanation.rounds;
+        let eliminates = matches!(method, Method::InstantRunoff(_) | Method::BtrIrv(_));
+        assert_eq!(!rounds.is_empty(), eliminates, "{method:?}");
+        let Some((last, earlier)) = rounds.split_last() else {
+            return;
+        };
+        assert_eq!(last.eliminated, None, "{method:?}");
+        assert!(earlier.iter().all(|r| r.eliminated.is_some()), "{method:?}");
+
+        let mut out = vec![false; explanation.standings.order().len()];
+        for round in rounds {
+            for (icand, &tally) in round.tallies.iter().enumerate() {
+                let votes = round.vote_of.iter().filter(|&&c| c == icand).count() as i32;
+                let expected = (!out[icand]).then_some(votes);
+                assert_eq!(tally, expected, "{method:?}, candidate {icand}: {round:?}");
+            }
+            if let Some(icand) = round.eliminated {
+                // Its place in the standings carries its votes when it went out.
+                let place = explanation
+                    .standings
+                    .order()
+                    .iter()
+                    .find(|r| r.cand == icand);
+                assert_eq!(
+                    round.tallies[icand].map(f64::from),
+                    place.map(|r| r.score),
+                    "{method:?}"
+                );
+                if let Some((_, lost)) = round.bottom_two {
+                    assert_eq!(lost, icand, "{method:?}");
+                }
+                out[icand] = true;
+            }
+        }
+    }
+
+    /// Head-to-head methods count every ballot that puts one candidate over
+    /// another; for ranked ballots, the counts give the sim's margins.
+    fn check_pairwise(explanation: &Explanation, method: &Method, sim: &Sim) {
+        let head_to_head = matches!(
+            method,
+            Method::STAR(_) | Method::MM(_) | Method::RP(_) | Method::BtrIrv(_)
+        );
+        assert_eq!(explanation.pairwise.is_some(), head_to_head, "{method:?}");
+        let Some(pairwise) = &explanation.pairwise else {
+            return;
+        };
+        for i in 0..sim.ncand {
+            for j in 0..sim.ncand {
+                // These utilities never tie, so every ranking's order counts.
+                let prefer = (0..sim.nvtr)
+                    .filter(|&ivtr| explanation.ballots.prefers(ivtr, i, j))
+                    .count() as i32;
+                assert_eq!(pairwise[(i, j)], prefer, "{method:?}, {i} over {j}");
+                if let Ballots::Ranked(_) = explanation.ballots {
+                    let margin = pairwise[(i, j)] - pairwise[(j, i)];
+                    assert_eq!(margin, sim.i_beats_j_by[(i, j)], "{method:?}");
+                }
+            }
+        }
+    }
+
+    /// Ranked Pairs considers every pair once, strongest first.
+    fn check_locks(explanation: &Explanation, method: &Method) {
+        let locks = &explanation.locks;
+        assert_eq!(
+            !locks.is_empty(),
+            matches!(method, Method::RP(_)),
+            "{method:?}"
+        );
+        let ncand = explanation.standings.order().len();
+        if locks.is_empty() {
+            return;
+        }
+        assert_eq!(locks.len(), ncand * (ncand - 1) / 2);
+        assert!(locks.windows(2).all(|w| w[0].margin >= w[1].margin));
+        let mut pairs: Vec<_> = locks
+            .iter()
+            .map(|l| (l.winner.min(l.loser), l.winner.max(l.loser)))
+            .collect();
+        pairs.sort_unstable();
+        pairs.dedup();
+        assert_eq!(pairs.len(), locks.len());
     }
 }

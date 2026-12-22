@@ -1,13 +1,14 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-use ndarray::Axis;
+use ndarray::ArrayView1;
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
-use super::MethodSim;
+use super::explain::by_voter;
 use super::results::{Standings, Strategy, default_honest};
 use super::tallies::{Tallies, tally_votes, tie_rng};
+use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
 use rand::rngs::StdRng;
 
@@ -42,6 +43,7 @@ pub struct Borda {
     /// The number of candidates that are ranked on each ballot. This limits
     /// the preference information expressed on the voters' ballots. But it
     /// can be considered for small groups wanting a simplified voting method.
+    /// Honest ballots only.
     #[serde(default = "default_none")]
     pub rank_top_n: Option<usize>,
     /// Replaces the default output column name; see [`ColName`].
@@ -60,9 +62,21 @@ pub struct BordaSim {
     standings: Standings,
     /// Settles ties for first; see [`tie_rng`].
     tie_rng: StdRng,
+    ballot: Tallies,
 }
 
 impl Borda {
+    /// Check the parameters: strategic ballots always rank every candidate, so
+    /// `rank_top_n` is for honest ones only.
+    pub fn validate(&self) -> Result<(), String> {
+        if let (Strategy::Strategic, Some(n)) = (self.strat, self.rank_top_n) {
+            return Err(format!(
+                "Borda's rank_top_n (here {n}) needs strat = Honest"
+            ));
+        }
+        Ok(())
+    }
+
     /// The output column name for this method's results: the configured
     /// `colname`, or else the method's default.
     pub fn colname(&self) -> String {
@@ -82,12 +96,54 @@ impl Borda {
         })
     }
 
+    /// Fill `points` with the points a voter gives each candidate, given their
+    /// `ranking` (favorite first) and their utilities `vscores`.
+    fn fill_ballot(
+        &self,
+        ranking: ArrayView1<usize>,
+        vscores: ArrayView1<f64>,
+        poll: Option<&Standings>,
+        points: &mut [i32],
+    ) {
+        let top_ncand = self.rank_top_n.unwrap_or(ranking.len());
+        points.fill(0);
+        match self.strat {
+            Strategy::Honest => {
+                for (cand_rank, &icand) in ranking.indexed_iter().take(top_ncand) {
+                    points[icand] = (top_ncand - cand_rank) as i32;
+                }
+            }
+            Strategy::Strategic => {
+                // Note strategic scoring is reduced by 1 so that threat == 0 always.
+                let pre_elect = poll.expect("strategic Borda needs an honest poll");
+                let (preferred, threat) =
+                    if vscores[pre_elect.winner().cand] >= vscores[pre_elect.runnerup().cand] {
+                        (pre_elect.winner().cand, pre_elect.runnerup().cand)
+                    } else {
+                        (pre_elect.runnerup().cand, pre_elect.winner().cand)
+                    };
+                let mut score_shift: i32 = -2; // leave room for preferred to score max
+                for (cand_rank, &icand) in ranking.indexed_iter() {
+                    if icand == preferred {
+                        points[icand] = top_ncand as i32 - 1; // Score preferred the highest
+                        score_shift += 1;
+                    } else if icand == threat {
+                        score_shift += 1;
+                    } else if (top_ncand - cand_rank) as i32 + score_shift > 0 {
+                        points[icand] = (top_ncand - cand_rank) as i32 + score_shift;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn new_sim(&self, sim: &Sim) -> BordaSim {
         BordaSim {
             p: self.clone(),
             tallies: vec![0; sim.ncand],
             standings: Standings::with_capacity(sim.ncand),
             tie_rng: tie_rng(&self.colname()),
+            ballot: vec![0; sim.ncand],
         }
     }
 }
@@ -95,47 +151,28 @@ impl Borda {
 impl MethodSim for BordaSim {
     fn elect(&mut self, sim: &Sim, honest_rslt: Option<&Standings>) -> &Standings {
         self.tallies.fill(0);
-        let top_ncand = if let Some(n) = self.p.rank_top_n {
-            n
-        } else {
-            sim.ncand
-        };
-        match self.p.strat {
-            Strategy::Honest => {
-                for cand_fav_list in sim.ranks.lanes(Axis(1)) {
-                    for (cand_rank, &icand) in cand_fav_list.indexed_iter().take(top_ncand) {
-                        self.tallies[icand] += (top_ncand - cand_rank) as i32;
-                    }
-                }
-            }
-            Strategy::Strategic => {
-                // Note strategic scoring is reduced by 1 so that threat == 0 always.
-                let pre_elect = honest_rslt.expect("strategic Borda needs an honest poll");
-                for (ivtr, cand_fav_list) in sim.ranks.lanes(Axis(1)).into_iter().enumerate() {
-                    let (preferred, threat) = if sim.scores[(ivtr, pre_elect.winner().cand)]
-                        >= sim.scores[(ivtr, pre_elect.runnerup().cand)]
-                    {
-                        (pre_elect.winner().cand, pre_elect.runnerup().cand)
-                    } else {
-                        (pre_elect.runnerup().cand, pre_elect.winner().cand)
-                    };
-                    let mut score_shift: i32 = -2; // leave room for preferred to score max
-                    for (cand_rank, &icand) in cand_fav_list.indexed_iter() {
-                        if icand == preferred {
-                            self.tallies[icand] += top_ncand as i32 - 1; // Score preferred the highest
-                            score_shift += 1;
-                        } else if icand == threat {
-                            score_shift += 1;
-                        } else if (top_ncand - cand_rank) as i32 + score_shift > 0 {
-                            self.tallies[icand] += (top_ncand - cand_rank) as i32 + score_shift;
-                        }
-                    }
-                }
+        for (ivtr, ranking) in sim.ranks.rows().into_iter().enumerate() {
+            self.p
+                .fill_ballot(ranking, sim.scores.row(ivtr), honest_rslt, &mut self.ballot);
+            for (tally, points) in self.tallies.iter_mut().zip(&self.ballot) {
+                *tally += points;
             }
         }
         log::debug!("Borda tallies are: {:?}", self.tallies);
         tally_votes(&self.tallies, &mut self.standings, &mut self.tie_rng);
         &self.standings
+    }
+
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        let standings = self.elect(sim, poll).clone();
+        let points = by_voter(sim.nvtr, sim.ncand, |ivtr, ballot| {
+            self.p
+                .fill_ballot(sim.ranks.row(ivtr), sim.scores.row(ivtr), poll, ballot);
+        });
+        Explanation {
+            totals: Some(self.tallies.clone()),
+            ..Explanation::new(standings, Ballots::Scores(points))
+        }
     }
 
     fn name(&self) -> String {
@@ -234,5 +271,54 @@ mod tests {
         // 0 2 1 0
         assert_eq!(method.tallies, vec![4, 6, 3, 2]);
         assert_eq!(strat_results.winner().cand, 1);
+    }
+
+    #[test]
+    fn explain_shows_each_voters_points() {
+        let mut sim = Sim::new(3, 2);
+        sim.scores = ndarray::array![[3., 1., 2.], [1., 2., 3.]];
+        sim.rank_candidates();
+        let borda = |strat, rank_top_n| {
+            Borda {
+                strat,
+                rank_top_n,
+                colname: ColName::default(),
+            }
+            .new_sim(&sim)
+        };
+
+        let honest = borda(Strategy::Honest, None).explain(&sim, None);
+        assert_eq!(
+            honest.ballots,
+            Ballots::Scores(ndarray::array![[3, 1, 2], [1, 2, 3]])
+        );
+        assert_eq!(honest.totals, Some(vec![4, 3, 5]));
+
+        let top_one = borda(Strategy::Honest, Some(1)).explain(&sim, None);
+        assert_eq!(
+            top_one.ballots,
+            Ballots::Scores(ndarray::array![[1, 0, 0], [0, 0, 1]])
+        );
+
+        // The poll's top two are 2 and 0: each voter's preferred one gets
+        // the most points, the other none.
+        let strategic = borda(Strategy::Strategic, None).explain(&sim, Some(&honest.standings));
+        assert_eq!(
+            strategic.ballots,
+            Ballots::Scores(ndarray::array![[2, 1, 0], [0, 1, 2]])
+        );
+    }
+
+    #[test]
+    fn only_honest_ballots_can_rank_just_the_top_n() {
+        let borda = |strat, rank_top_n| Borda {
+            strat,
+            rank_top_n,
+            colname: ColName::default(),
+        };
+        assert!(borda(Strategy::Honest, Some(2)).validate().is_ok());
+        assert!(borda(Strategy::Honest, None).validate().is_ok());
+        assert!(borda(Strategy::Strategic, None).validate().is_ok());
+        assert!(borda(Strategy::Strategic, Some(2)).validate().is_err());
     }
 }

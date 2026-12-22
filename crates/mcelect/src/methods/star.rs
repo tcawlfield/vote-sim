@@ -5,10 +5,11 @@ use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
-use super::MethodSim;
-use super::rangevoting::{fill_range_ballot, fill_range_ballot_strat};
+use super::explain::by_voter;
+use super::rangevoting::fill_scored_ballot;
 use super::results::{Standings, Strategy};
 use super::tallies::{Tallies, tally_votes, tie_rng};
+use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
 use rand::rngs::StdRng;
 
@@ -93,24 +94,15 @@ impl MethodSim for STARSim {
         self.tallies.fill(0);
         self.preference_matrix.fill(0);
         for vscores in sim.scores.outer_iter() {
-            match self.params.strat {
-                Strategy::Honest => {
-                    fill_range_ballot(&vscores, self.params.nranks, &mut self.ballot);
-                }
-                Strategy::Strategic => {
-                    let pre_election = honest_rslt.expect("strategic STAR needs an honest poll");
-                    let score_break = (vscores[pre_election.winner().cand]
-                        + vscores[pre_election.runnerup().cand])
-                        / 2.0;
-                    fill_range_ballot_strat(
-                        &vscores,
-                        self.params.nranks,
-                        &mut self.ballot,
-                        score_break,
-                        self.params.strategic_stretch_factor,
-                    );
-                }
-            }
+            let p = &self.params;
+            fill_scored_ballot(
+                p.strat,
+                p.nranks,
+                p.strategic_stretch_factor,
+                &vscores,
+                honest_rslt,
+                &mut self.ballot,
+            );
             for icand in 0..vscores.len() {
                 self.tallies[icand] += self.ballot[icand];
                 for jcand in icand..sim.ncand {
@@ -141,6 +133,26 @@ impl MethodSim for STARSim {
             self.standings.swap_top_two();
         }
         &self.standings
+    }
+
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        let standings = self.elect(sim, poll).clone();
+        let p = &self.params;
+        let scores = by_voter(sim.nvtr, sim.ncand, |ivtr, ballot| {
+            fill_scored_ballot(
+                p.strat,
+                p.nranks,
+                p.strategic_stretch_factor,
+                &sim.scores.row(ivtr),
+                poll,
+                ballot,
+            );
+        });
+        Explanation {
+            totals: Some(self.tallies.clone()),
+            pairwise: Some(self.preference_matrix.clone()),
+            ..Explanation::new(standings, Ballots::Scores(scores))
+        }
     }
 
     fn name(&self) -> String {
@@ -227,5 +239,30 @@ mod tests {
             .collect();
         // 1 beats 3 in the runoff 3 voters to 0; then 2 (9 points) and 0 (none).
         assert_eq!(places, [(1, 3.0), (3, 0.0), (2, 9.0), (0, 0.0)]);
+    }
+
+    /// The runoff compares the ballots' scores: equal scores count for
+    /// neither candidate.
+    #[test]
+    fn explain_counts_the_runoff_from_the_ballots() {
+        let mut sim = Sim::new(3, 3);
+        sim.scores = ndarray::array![[0., 5., 5.], [5., 4., 0.], [0., 1., 5.]];
+        let explanation = STAR {
+            strat: Strategy::Honest,
+            nranks: 6,
+            strategic_stretch_factor: 1.0,
+            colname: ColName::default(),
+        }
+        .new_sim(&sim)
+        .explain(&sim, None);
+        assert_eq!(
+            explanation.ballots,
+            Ballots::Scores(ndarray::array![[0, 5, 5], [5, 4, 0], [0, 1, 5]])
+        );
+        assert_eq!(explanation.totals, Some(vec![5, 10, 10]));
+        assert_eq!(
+            explanation.pairwise,
+            Some(ndarray::array![[0, 1, 1], [2, 0, 1], [2, 1, 0]])
+        );
     }
 }

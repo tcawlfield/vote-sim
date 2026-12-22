@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
-use super::MethodSim;
+use super::explain::pairwise_preferences;
 use super::results::Standings;
+use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
@@ -74,6 +75,14 @@ impl MethodSim for MinimaxSim {
         self.standings.order_mut()[2..]
             .sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.cand.cmp(&b.cand)));
         &self.standings
+    }
+
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        let standings = self.elect(sim, poll).clone();
+        Explanation {
+            pairwise: Some(pairwise_preferences(sim)),
+            ..Explanation::new(standings, Ballots::Ranked(sim.ranks.clone()))
+        }
     }
 
     fn name(&self) -> String {

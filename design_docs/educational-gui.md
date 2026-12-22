@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–3 done.
+Status: in progress. Steps 1–4 done.
 
 ## Goals
 
@@ -74,12 +74,48 @@ per method, and the "behind the scenes" view.
    Chrome on Linux often withholds, while glow falls back to WebGL1. Release
    `.wasm` 4.4 MB, 1.8 MB gzipped, before any size tuning. Without WebGL the
    page says why instead of staying blank.
-4. [ ] `Explain` trait: an optional per-method trace, kept off the election
-   path. A few display kinds should cover every method:
-   - tallies (Plurality, Approval, Range, Borda)
-   - elimination rounds (IRV, BTR-IRV)
-   - pairwise matrix with the Smith set (Minimax, Ranked Pairs)
-   - scores then runoff (STAR)
+4. `MethodSim::explain`: an election as `elect` holds it, plus what `elect`
+   doesn't keep, as an `Explanation` (`methods/explain.rs`). `elect` is
+   unchanged, so the batch path costs nothing; `explain` calls it first, so
+   the two can't disagree. Each method's ballot-filling moved into a function
+   both call. A property test over `every_method()` checks the standings
+   match and the totals add up the ballots. The GUI shows one row per ballot
+   and the counts in collapsible sections below the table (which needs only
+   about three rows: the scroll-to-voter does the rest).
+   - [x] 4a. `Ballots` (Ranked; Marks for Plurality, Approval and Multivote;
+     Scores for Range and Borda) and `totals`, for Plurality, Approval/Range,
+     Borda and Multivote. A default `explain` (preference order only) covers
+     the rest for now. GUI: per-candidate ballot columns (Plurality's dot and
+     Approval's check are painted; egui's fonts lack the glyphs), a totals
+     footer under them with the winner highlighted.
+   - [x] 4b. Elimination rounds for IRV and BTR-IRV (`Explanation::rounds`):
+     per round, the tallies (blank once out), whom each ballot counts for
+     (outlined on hover), the eliminated, and BTR-IRV's bottom two, the one
+     kept first. `explain` recounts each round from `elect`'s elimination
+     order, with the same `favorites_remaining` that `elect` counts with;
+     BTR-IRV's `elect` records the bottom two. GUI: a collapsible rounds
+     table in a bottom panel, so the ballot table takes the height left.
+     The right panel is 380 px wide by default, to fit six candidates.
+   - [x] 4c. `Explanation::pairwise` (voters preferring row to column) for
+     STAR, Minimax, Ranked Pairs and BTR-IRV, and `Explanation::locks`,
+     Ranked Pairs' lock list from its first-place pass (`find_winner`
+     records it). `Ballots::prefers` tells the GUI which cells the hovered
+     ballot adds to. STAR and Range now share `fill_scored_ballot`. Every
+     method implements `explain`; the default is gone. GUI: a "Head to
+     head" table (STAR's runoff in gold and silver; Minimax's rows by worst
+     margin, a Worst column, and each row's worst cells marked) and the lock
+     list, below the ballots in a scroll area capped at 55% of the height.
+   - [ ] Ranked Pairs' lock test isn't the textbook one. It keeps a pair if
+     some candidate is still unbeaten, not if the pair closes no cycle, so
+     it locks cycles that form below the leader. On random utilities with
+     101 voters it elects a different winner from textbook Ranked Pairs in
+     2.2% of elections (11% of those with a Condorcet cycle). Fixing it
+     changes results; zero-margin pairs need a decision too.
+   - [ ] Later: a digraph for Ranked Pairs without a layout algorithm:
+     candidates in a column in finishing order, locked edges (all pointing
+     down) as solid arcs on one side, skipped ones dotted on the other.
+   - [ ] Later: Range and STAR report each voter's score thresholds, drawn as
+     circles around the hovered voter.
 5. [ ] Yee regions for a selected faction or candidate.
 6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
    other considerations.
@@ -95,6 +131,11 @@ per method, and the "behind the scenes" view.
 - **Strategic methods** need a poll: run the honest pre-poll on the same
   layout, as the runner does.
 - **Layout**: space on the left; ballots above the explanation on the right;
-  method picker on top. To be tried, not settled.
+  method picker on top. Plan for at least 900 px of height. A phone in
+  landscape might want three columns: space, ballots, explanation.
+- **Voter factions shown apart from candidates** (faction symbols, candidate
+  letters). Every `Electorate` faction brings a candidate, so there can't be
+  more voter factions than candidates; the controls enforce that, and a
+  faction with no popularity is hidden.
 - Should the GUI ever run many trials (VSE for a configuration)? That would
   mean exposing `TrialRunner` outside `batch`.

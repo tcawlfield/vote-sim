@@ -13,8 +13,9 @@
 use mcelect::considerations::{
     Consideration, ConsiderationSimKind, DistanceFunction, Electorate, PositionDistribution,
 };
-use mcelect::methods::Method;
+use mcelect::methods::{Ballots, Lock, Method, Round};
 use mcelect::sim::Sim;
+use ndarray::Array2;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
@@ -38,15 +39,42 @@ pub struct Faction {
 pub enum MethodChoice {
     Plurality,
     Approval,
+    Range,
+    Borda,
+    Multivote,
+    InstantRunoff,
+    BtrIrv,
+    Star,
+    Minimax,
+    RankedPairs,
 }
 
 impl MethodChoice {
-    pub const ALL: [MethodChoice; 2] = [MethodChoice::Plurality, MethodChoice::Approval];
+    pub const ALL: [MethodChoice; 10] = [
+        MethodChoice::Plurality,
+        MethodChoice::Approval,
+        MethodChoice::Range,
+        MethodChoice::Borda,
+        MethodChoice::Multivote,
+        MethodChoice::InstantRunoff,
+        MethodChoice::BtrIrv,
+        MethodChoice::Star,
+        MethodChoice::Minimax,
+        MethodChoice::RankedPairs,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             MethodChoice::Plurality => "Plurality",
             MethodChoice::Approval => "Approval",
+            MethodChoice::Range => "Range (0-5)",
+            MethodChoice::Borda => "Borda",
+            MethodChoice::Multivote => "Multivote (3 votes)",
+            MethodChoice::InstantRunoff => "Instant runoff",
+            MethodChoice::BtrIrv => "BTR-IRV",
+            MethodChoice::Star => "STAR (0-5)",
+            MethodChoice::Minimax => "Minimax",
+            MethodChoice::RankedPairs => "Ranked Pairs",
         }
     }
 
@@ -55,6 +83,16 @@ impl MethodChoice {
         let json = match self {
             MethodChoice::Plurality => r#"{"Plurality": {"strat": "Honest"}}"#,
             MethodChoice::Approval => r#"{"Range": {"strat": "Honest", "nranks": 2}}"#,
+            MethodChoice::Range => r#"{"Range": {"strat": "Honest", "nranks": 6}}"#,
+            MethodChoice::Borda => r#"{"Borda": {"strat": "Honest"}}"#,
+            MethodChoice::Multivote => {
+                r#"{"Multivote": {"strat": "Honest", "votes": 3, "spread_fact": 1.0}}"#
+            }
+            MethodChoice::InstantRunoff => r#"{"InstantRunoff": {}}"#,
+            MethodChoice::BtrIrv => r#"{"BtrIrv": {}}"#,
+            MethodChoice::Star => r#"{"STAR": {"strat": "Honest", "nranks": 6}}"#,
+            MethodChoice::Minimax => r#"{"MM": {}}"#,
+            MethodChoice::RankedPairs => r#"{"RP": {"strat": "Honest"}}"#,
         };
         serde_json::from_str(json).expect("a valid method")
     }
@@ -80,6 +118,17 @@ pub struct Outcome {
     pub voter_factions: Vec<usize>,
     /// Each voter's honest preference order, best first.
     pub rankings: Vec<Vec<usize>>,
+    /// Every voter's ballot as the method read it.
+    pub ballots: Ballots,
+    /// Each candidate's total over all ballots, for methods that add them up.
+    pub totals: Option<Vec<i32>>,
+    /// The rounds of an elimination count, first to last; else empty.
+    pub rounds: Vec<Round>,
+    /// `[(i, j)]` counts the voters preferring `i` to `j`, for head-to-head
+    /// methods.
+    pub pairwise: Option<Array2<i32>>,
+    /// Ranked Pairs' pairs, strongest first; else empty.
+    pub locks: Vec<Lock>,
     /// Every candidate with the method's score for it, winner first.
     pub standings: Vec<(usize, f64)>,
 }
@@ -167,20 +216,79 @@ impl Scene {
             .map(|ranking| ranking.iter().map(|&icand| faction_of[icand]).collect())
             .collect();
         let mut method = self.method.method().new_sim(&sim);
-        let standings = method
-            .elect(&sim, None)
+        let explanation = method.explain(&sim, None);
+        let standings = explanation
+            .standings
             .order()
             .iter()
             .map(|r| (faction_of[r.cand], r.score))
+            .collect();
+        // Move every candidate's column to its faction's.
+        let columns_by_faction = |by_cand: Array2<i32>| {
+            let mut table = Array2::zeros(by_cand.dim());
+            for (icand, column) in by_cand.columns().into_iter().enumerate() {
+                table.column_mut(faction_of[icand]).assign(&column);
+            }
+            table
+        };
+        let ballots = match explanation.ballots {
+            Ballots::Ranked(ranks) => Ballots::Ranked(ranks.mapv(|icand| faction_of[icand])),
+            Ballots::Marks(marks) => Ballots::Marks(columns_by_faction(marks)),
+            Ballots::Scores(scores) => Ballots::Scores(columns_by_faction(scores)),
+        };
+        let totals = explanation
+            .totals
+            .map(|totals| by_faction(&totals, faction_of));
+        let rounds = explanation
+            .rounds
+            .into_iter()
+            .map(|round| Round {
+                tallies: by_faction(&round.tallies, faction_of),
+                vote_of: round.vote_of.iter().map(|&c| faction_of[c]).collect(),
+                bottom_two: round
+                    .bottom_two
+                    .map(|(kept, out)| (faction_of[kept], faction_of[out])),
+                eliminated: round.eliminated.map(|c| faction_of[c]),
+            })
+            .collect();
+        let pairwise = explanation.pairwise.map(|by_cand| {
+            let mut by_fac = Array2::zeros(by_cand.dim());
+            for ((i, j), &count) in by_cand.indexed_iter() {
+                by_fac[(faction_of[i], faction_of[j])] = count;
+            }
+            by_fac
+        });
+        let locks = explanation
+            .locks
+            .into_iter()
+            .map(|lock| Lock {
+                winner: faction_of[lock.winner],
+                loser: faction_of[lock.loser],
+                ..lock
+            })
             .collect();
 
         Outcome {
             voter_positions,
             voter_factions: esim.voter_factions().to_vec(),
             rankings,
+            ballots,
+            totals,
+            rounds,
+            pairwise,
+            locks,
             standings,
         }
     }
+}
+
+/// A list by candidate, rearranged by faction.
+fn by_faction<T: Clone>(by_cand: &[T], faction_of: &[usize]) -> Vec<T> {
+    let mut by_fac = by_cand.to_vec();
+    for (icand, item) in by_cand.iter().enumerate() {
+        by_fac[faction_of[icand]] = item.clone();
+    }
+    by_fac
 }
 
 #[cfg(test)]
@@ -222,6 +330,25 @@ mod tests {
                 let outcome = scene.run();
                 assert_eq!(outcome.winner(), 2, "{method:?}, seed {seed}");
                 assert!(outcome.rankings.iter().all(|r| r[0] == 2));
+                // The winner's count, whichever kind the method has.
+                let counts = match (&outcome.totals, outcome.rounds.last()) {
+                    (Some(totals), _) => totals.clone(),
+                    (None, Some(last)) => last.tallies.iter().map(|t| t.unwrap_or(0)).collect(),
+                    (None, None) => {
+                        // Everyone prefers 2 to each other candidate.
+                        let pairwise = outcome.pairwise.as_ref().expect("some count");
+                        let expected = [scene.nvtr as i32, scene.nvtr as i32, 0];
+                        assert_eq!(pairwise.row(2).to_vec(), expected, "{method:?}");
+                        continue;
+                    }
+                };
+                assert!(
+                    counts
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &t)| i == 2 || t < counts[2]),
+                    "{method:?}, seed {seed}: {counts:?}"
+                );
             }
         }
     }
