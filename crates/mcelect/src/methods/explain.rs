@@ -27,6 +27,14 @@ pub struct Explanation {
     /// The rounds of an elimination count (IRV, BTR-IRV), first to last;
     /// empty for other methods.
     pub rounds: Vec<Round>,
+    /// `[(i, j)]` counts the voters who prefer candidate `i` to `j`, for
+    /// methods that compare candidates head to head (STAR's runoff, Minimax,
+    /// Ranked Pairs, BTR-IRV). A voter who likes two equally counts for
+    /// neither.
+    pub pairwise: Option<Array2<i32>>,
+    /// Ranked Pairs' pairs, strongest first, and whether each was locked in,
+    /// in the pass that found the winner; empty for other methods.
+    pub locks: Vec<Lock>,
 }
 
 impl Explanation {
@@ -37,6 +45,8 @@ impl Explanation {
             ballots,
             totals: None,
             rounds: Vec::new(),
+            pairwise: None,
+            locks: Vec::new(),
         }
     }
 }
@@ -56,6 +66,17 @@ pub struct Round {
     pub eliminated: Option<usize>,
 }
 
+/// One pair in Ranked Pairs' lock list: `winner` beats `loser` head-to-head
+/// by `margin` votes, and the pair is `locked` in unless that would leave no
+/// candidate unbeaten among the pairs locked so far.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lock {
+    pub winner: usize,
+    pub loser: usize,
+    pub margin: i32,
+    pub locked: bool,
+}
+
 /// Every voter's ballot, one row per voter, in the form the method reads.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ballots {
@@ -68,6 +89,38 @@ pub enum Ballots {
     /// The score or points each voter gives each candidate, by candidate:
     /// Range's scores, or Borda's points for each place in a ranking.
     Scores(Array2<i32>),
+}
+
+impl Ballots {
+    /// Whether voter `ivtr`'s ballot puts candidate `i` above `j`: the ballots
+    /// a pairwise count adds up. (For a ranking, the method counts from the
+    /// utilities, so a voter who likes `i` and `j` exactly equally counts for
+    /// neither, though their ranking has to put one first.)
+    pub fn prefers(&self, ivtr: usize, i: usize, j: usize) -> bool {
+        match self {
+            Ballots::Ranked(ranks) => {
+                let place = |icand| ranks.row(ivtr).iter().position(|&c| c == icand);
+                place(i) < place(j)
+            }
+            Ballots::Marks(table) | Ballots::Scores(table) => table[(ivtr, i)] > table[(ivtr, j)],
+        }
+    }
+}
+
+/// `[(i, j)]` counts the voters who like candidate `i` better than `j`: the
+/// counts behind `Sim::i_beats_j_by`'s margins.
+pub(crate) fn pairwise_preferences(sim: &Sim) -> Array2<i32> {
+    let mut prefer = Array2::zeros((sim.ncand, sim.ncand));
+    for vscores in sim.scores.rows() {
+        for (i, &si) in vscores.iter().enumerate() {
+            for (j, &sj) in vscores.iter().enumerate() {
+                if si > sj {
+                    prefer[(i, j)] += 1;
+                }
+            }
+        }
+    }
+    prefer
 }
 
 /// A voter × candidate table filled one voter's row at a time.
@@ -108,4 +161,22 @@ pub(crate) fn elimination_rounds(sim: &Sim, out_order: &[ElectResult]) -> Vec<Ro
         });
     }
     rounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::array;
+
+    #[test]
+    fn a_ballot_prefers_what_it_ranks_or_scores_higher() {
+        let ranked = Ballots::Ranked(array![[2, 0, 1]]);
+        assert!(ranked.prefers(0, 2, 1));
+        assert!(ranked.prefers(0, 0, 1));
+        assert!(!ranked.prefers(0, 1, 2));
+        let scored = Ballots::Scores(array![[3, 3, 0]]);
+        assert!(scored.prefers(0, 0, 2));
+        assert!(!scored.prefers(0, 0, 1), "an equal score prefers neither");
+        assert!(!scored.prefers(0, 1, 0));
+    }
 }

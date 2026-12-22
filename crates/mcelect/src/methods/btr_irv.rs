@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
-use super::explain::elimination_rounds;
+use super::explain::{elimination_rounds, pairwise_preferences};
 use super::results::{ElectResult, Standings};
 use super::tallies::{Tallies, favorites_remaining, standings_after_elimination};
 use super::{Ballots, Explanation, MethodSim};
@@ -126,6 +126,7 @@ impl MethodSim for BtrIrvSim {
         }
         Explanation {
             rounds,
+            pairwise: Some(pairwise_preferences(sim)),
             ..Explanation::new(standings, Ballots::Ranked(sim.ranks.clone()))
         }
     }

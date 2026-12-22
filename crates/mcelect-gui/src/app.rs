@@ -8,7 +8,7 @@
 use eframe::egui::{self, Align, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 
-use mcelect::methods::{Ballots, Round};
+use mcelect::methods::{Ballots, Lock, Round};
 
 use crate::scene::{Faction, MAX_VOTERS, MethodChoice, Outcome, Scene};
 
@@ -39,7 +39,9 @@ const ROW_HEIGHT: f32 = 20.0;
 /// Table columns: voter, faction or round labels, and one per candidate.
 const LABEL_WIDTH: f32 = 44.0;
 const CANDIDATE_WIDTH: f32 = 28.0;
-/// Behind a candidate's votes in the round they go out.
+const SILVER: Color32 = Color32::from_rgb(0xc0, 0xc0, 0xc0);
+/// Behind a candidate's votes in the round they go out, or their worst
+/// head-to-head result.
 const ELIMINATED: Color32 = Color32::from_rgb(0x8b, 0x1a, 0x1a);
 const CANDIDATE_RADIUS: f32 = 10.0;
 const CENTER_RADIUS: f32 = 7.0;
@@ -84,11 +86,25 @@ impl eframe::App for App {
                         ui.separator();
                         // The counts first, at the bottom, so the ballot table
                         // can take whatever height is left.
-                        if !outcome.rounds.is_empty() {
+                        let method = self.scene.method;
+                        if !outcome.rounds.is_empty() || outcome.pairwise.is_some() {
+                            // At most a little over half the height, so the
+                            // ballots keep the rest.
+                            let max_height = 0.55 * ui.available_height();
                             egui::Panel::bottom("counts")
                                 .resizable(false)
                                 .show(ui, |ui| {
-                                    rounds_table(ui, outcome, self.scene.method, self.hover);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("counts")
+                                        .max_height(max_height)
+                                        .min_scrolled_height(max_height)
+                                        .show(ui, |ui| {
+                                            if !outcome.rounds.is_empty() {
+                                                rounds_table(ui, outcome, method, self.hover);
+                                            }
+                                            pairwise_table(ui, outcome, method, self.hover);
+                                            lock_list(ui, outcome);
+                                        });
                                 });
                         }
                         hover = ballot_table(ui, outcome, self.scene.method, self.hover);
@@ -162,7 +178,8 @@ fn results(ui: &mut egui::Ui, outcome: &Outcome) {
         ui.heading(chip(outcome.winner()));
     });
     match &outcome.totals {
-        _ if !outcome.rounds.is_empty() => {}
+        // The counts below say how it was decided.
+        _ if !outcome.rounds.is_empty() || outcome.pairwise.is_some() => {}
         Some(totals) => {
             let top = totals.iter().max();
             if totals.iter().filter(|&t| Some(t) == top).count() > 1 {
@@ -188,12 +205,15 @@ fn ballot_caption(method: MethodChoice) -> &'static str {
         MethodChoice::Approval => {
             "Each voter approves the candidates in the better half of their range."
         }
-        MethodChoice::Range => "Each voter scores their favorite 5 and their least favorite 0.",
+        MethodChoice::Range | MethodChoice::Star => {
+            "Each voter scores their favorite 5 and their least favorite 0."
+        }
         MethodChoice::Borda => "Points for each voter's ranking: last place 1, then 2, and so on.",
         MethodChoice::Multivote => "Each voter spreads 3 votes over the candidates they like most.",
-        MethodChoice::InstantRunoff | MethodChoice::BtrIrv => {
-            "Each voter ranks the candidates, favorite first."
-        }
+        MethodChoice::InstantRunoff
+        | MethodChoice::BtrIrv
+        | MethodChoice::Minimax
+        | MethodChoice::RankedPairs => "Each voter ranks the candidates, favorite first.",
     }
 }
 
@@ -304,10 +324,15 @@ fn ballot_table(
                         ui.strong("Total");
                     });
                     row.col(|_| {});
+                    // STAR's top two go to a runoff: gold for its winner, silver
+                    // for the other.
+                    let runner_up = (method == MethodChoice::Star).then(|| outcome.standings[1].0);
                     for (ifac, total) in totals.iter().enumerate() {
                         let mut text = RichText::new(total.to_string()).strong();
                         if ifac == outcome.winner() {
                             text = text.color(Color32::BLACK).background_color(Color32::GOLD);
+                        } else if Some(ifac) == runner_up {
+                            text = text.color(Color32::BLACK).background_color(SILVER);
                         }
                         row.col(|ui| {
                             ui.centered_and_justified(|ui| ui.label(text));
@@ -410,15 +435,180 @@ fn round_cell(
             .background_color(Color32::GOLD);
     }
     if counted == Some(ifac) {
-        let stroke = Stroke::new(1.5, ui.visuals().strong_text_color());
-        ui.painter().rect_stroke(
-            ui.max_rect().shrink(1.0),
-            3.0,
-            stroke,
-            egui::StrokeKind::Inside,
-        );
+        outline(ui);
     }
     ui.centered_and_justified(|ui| ui.label(text));
+}
+
+/// The head-to-head counts: how many voters prefer each row's candidate to
+/// each column's. The hovered voter's ballot adds one to every outlined cell.
+/// STAR highlights its runoff; Minimax lists the candidates by their worst
+/// margin and marks where it comes from.
+fn pairwise_table(
+    ui: &mut egui::Ui,
+    outcome: &Outcome,
+    method: MethodChoice,
+    hover: Option<Hover>,
+) {
+    let Some(pairwise) = &outcome.pairwise else {
+        return;
+    };
+    let ncand = outcome.standings.len();
+    let minimax = method == MethodChoice::Minimax;
+    let caption = match method {
+        MethodChoice::Star => {
+            "Voters scoring the row's candidate above the column's. The two \
+             highest totals go to a runoff, decided here."
+        }
+        MethodChoice::Minimax => {
+            "Voters preferring the row's candidate to the column's. Worst: a \
+             candidate's worst margin, votes for less against. The best worst wins."
+        }
+        _ => "Voters preferring the row's candidate to the column's.",
+    };
+    let rows: Vec<usize> = if minimax {
+        outcome.standings.iter().map(|&(ifac, _)| ifac).collect()
+    } else {
+        (0..ncand).collect()
+    };
+    let margin = |i: usize, j: usize| pairwise[(i, j)] - pairwise[(j, i)];
+    let worst = |i: usize| (0..ncand).filter(|&j| j != i).map(|j| margin(i, j)).min();
+    let runoff =
+        (method == MethodChoice::Star).then(|| (outcome.standings[0].0, outcome.standings[1].0));
+
+    egui::CollapsingHeader::new(RichText::new("Head to head").heading())
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(caption);
+            let mut table = TableBuilder::new(ui)
+                .id_salt("pairwise")
+                .vscroll(false)
+                .column(Column::exact(LABEL_WIDTH))
+                .columns(Column::exact(CANDIDATE_WIDTH), ncand);
+            if minimax {
+                table = table.column(Column::exact(LABEL_WIDTH));
+            }
+            table
+                .header(ROW_HEIGHT, |mut header| {
+                    header.col(|ui| {
+                        ui.strong("Over");
+                    });
+                    for ifac in 0..ncand {
+                        header.col(|ui| {
+                            ui.centered_and_justified(|ui| ui.label(chip(ifac)));
+                        });
+                    }
+                    if minimax {
+                        header.col(|ui| {
+                            ui.strong("Worst");
+                        });
+                    }
+                })
+                .body(|mut body| {
+                    for &i in &rows {
+                        body.row(ROW_HEIGHT, |mut row| {
+                            row.col(|ui| {
+                                ui.label(chip(i));
+                            });
+                            for j in 0..ncand {
+                                row.col(|ui| {
+                                    if i == j {
+                                        ui.painter().rect_filled(
+                                            ui.max_rect(),
+                                            0.0,
+                                            ui.visuals().faint_bg_color,
+                                        );
+                                        return;
+                                    }
+                                    let mut text = RichText::new(pairwise[(i, j)].to_string());
+                                    if let Some((winner, other)) = runoff {
+                                        if (i, j) == (winner, other) {
+                                            text = text
+                                                .strong()
+                                                .color(Color32::BLACK)
+                                                .background_color(Color32::GOLD);
+                                        } else if (i, j) == (other, winner) {
+                                            text =
+                                                text.color(Color32::BLACK).background_color(SILVER);
+                                        }
+                                    }
+                                    if minimax && Some(margin(i, j)) == worst(i) {
+                                        text =
+                                            text.color(Color32::WHITE).background_color(ELIMINATED);
+                                    }
+                                    if hover.is_some_and(|h| outcome.ballots.prefers(h.voter, i, j))
+                                    {
+                                        outline(ui);
+                                    }
+                                    ui.centered_and_justified(|ui| ui.label(text));
+                                });
+                            }
+                            if minimax {
+                                row.col(|ui| {
+                                    let worst = worst(i).unwrap_or(0);
+                                    let mut text = RichText::new(format!("{worst:+}"));
+                                    if i == outcome.winner() {
+                                        text = text
+                                            .strong()
+                                            .color(Color32::BLACK)
+                                            .background_color(Color32::GOLD);
+                                    }
+                                    ui.centered_and_justified(|ui| ui.label(text));
+                                });
+                            }
+                        });
+                    }
+                });
+        });
+}
+
+/// Ranked Pairs' pairs, strongest first: each is locked in unless that would
+/// leave no candidate unbeaten among those locked so far.
+fn lock_list(ui: &mut egui::Ui, outcome: &Outcome) {
+    if outcome.locks.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(RichText::new("Pairs, strongest first").heading())
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(
+                "Each pair is locked in unless that leaves no one unbeaten. The \
+                 winner is unbeaten among the locked pairs.",
+            );
+            egui::Grid::new("lock_grid").striped(true).show(ui, |ui| {
+                for &Lock {
+                    winner,
+                    loser,
+                    margin,
+                    locked,
+                } in &outcome.locks
+                {
+                    ui.horizontal(|ui| {
+                        ui.label(chip(winner));
+                        ui.label(">");
+                        ui.label(chip(loser));
+                    });
+                    ui.label(format!("by {margin}"));
+                    if locked {
+                        ui.label("locked");
+                    } else {
+                        ui.label(RichText::new("skipped").color(ui.visuals().warn_fg_color));
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+}
+
+/// Outline the cell being drawn: it holds the hovered voter's ballot.
+fn outline(ui: &egui::Ui) {
+    let stroke = Stroke::new(1.5, ui.visuals().strong_text_color());
+    ui.painter().rect_stroke(
+        ui.max_rect().shrink(1.0),
+        3.0,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// The ballot table's columns: voter, faction, then a column per candidate,

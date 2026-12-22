@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–3, 4a and 4b done.
+Status: in progress. Steps 1–4 done.
 
 ## Goals
 
@@ -96,15 +96,21 @@ per method, and the "behind the scenes" view.
      BTR-IRV's `elect` records the bottom two. GUI: a collapsible rounds
      table in a bottom panel, so the ballot table takes the height left.
      The right panel is 380 px wide by default, to fit six candidates.
-   - [ ] 4c. A pairwise table (voters preferring row to column) for STAR,
-     Minimax, Ranked Pairs and BTR-IRV, with the cells the hovered ballot
-     adds to highlighted (`Ballots::prefers`). STAR highlights its top two;
-     Minimax adds a worst-margin column and highlights each row's worst cell;
-     Ranked Pairs adds its lock list (pairs by margin, locked or skipped).
-     Check first that RP's lock test ("someone is still unbeaten") matches
-     the textbook "doesn't close a cycle": the two differ when a cycle forms
-     below the leader, and the lock list would show it. Then remove the
-     default `explain`.
+   - [x] 4c. `Explanation::pairwise` (voters preferring row to column) for
+     STAR, Minimax, Ranked Pairs and BTR-IRV, and `Explanation::locks`,
+     Ranked Pairs' lock list from its first-place pass (`find_winner`
+     records it). `Ballots::prefers` tells the GUI which cells the hovered
+     ballot adds to. STAR and Range now share `fill_scored_ballot`. Every
+     method implements `explain`; the default is gone. GUI: a "Head to
+     head" table (STAR's runoff in gold and silver; Minimax's rows by worst
+     margin, a Worst column, and each row's worst cells marked) and the lock
+     list, below the ballots in a scroll area capped at 55% of the height.
+   - [ ] Ranked Pairs' lock test isn't the textbook one. It keeps a pair if
+     some candidate is still unbeaten, not if the pair closes no cycle, so
+     it locks cycles that form below the leader. On random utilities with
+     101 voters it elects a different winner from textbook Ranked Pairs in
+     2.2% of elections (11% of those with a Condorcet cycle). Fixing it
+     changes results; zero-margin pairs need a decision too.
    - [ ] Later: a digraph for Ranked Pairs without a layout algorithm:
      candidates in a column in finishing order, locked edges (all pointing
      down) as solid arcs on one side, skipped ones dotted on the other.

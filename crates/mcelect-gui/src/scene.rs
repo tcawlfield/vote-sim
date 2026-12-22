@@ -13,7 +13,7 @@
 use mcelect::considerations::{
     Consideration, ConsiderationSimKind, DistanceFunction, Electorate, PositionDistribution,
 };
-use mcelect::methods::{Ballots, Method, Round};
+use mcelect::methods::{Ballots, Lock, Method, Round};
 use mcelect::sim::Sim;
 use ndarray::Array2;
 use rand::SeedableRng;
@@ -44,10 +44,13 @@ pub enum MethodChoice {
     Multivote,
     InstantRunoff,
     BtrIrv,
+    Star,
+    Minimax,
+    RankedPairs,
 }
 
 impl MethodChoice {
-    pub const ALL: [MethodChoice; 7] = [
+    pub const ALL: [MethodChoice; 10] = [
         MethodChoice::Plurality,
         MethodChoice::Approval,
         MethodChoice::Range,
@@ -55,6 +58,9 @@ impl MethodChoice {
         MethodChoice::Multivote,
         MethodChoice::InstantRunoff,
         MethodChoice::BtrIrv,
+        MethodChoice::Star,
+        MethodChoice::Minimax,
+        MethodChoice::RankedPairs,
     ];
 
     pub fn label(self) -> &'static str {
@@ -66,6 +72,9 @@ impl MethodChoice {
             MethodChoice::Multivote => "Multivote (3 votes)",
             MethodChoice::InstantRunoff => "Instant runoff",
             MethodChoice::BtrIrv => "BTR-IRV",
+            MethodChoice::Star => "STAR (0-5)",
+            MethodChoice::Minimax => "Minimax",
+            MethodChoice::RankedPairs => "Ranked Pairs",
         }
     }
 
@@ -81,6 +90,9 @@ impl MethodChoice {
             }
             MethodChoice::InstantRunoff => r#"{"InstantRunoff": {}}"#,
             MethodChoice::BtrIrv => r#"{"BtrIrv": {}}"#,
+            MethodChoice::Star => r#"{"STAR": {"strat": "Honest", "nranks": 6}}"#,
+            MethodChoice::Minimax => r#"{"MM": {}}"#,
+            MethodChoice::RankedPairs => r#"{"RP": {"strat": "Honest"}}"#,
         };
         serde_json::from_str(json).expect("a valid method")
     }
@@ -112,6 +124,11 @@ pub struct Outcome {
     pub totals: Option<Vec<i32>>,
     /// The rounds of an elimination count, first to last; else empty.
     pub rounds: Vec<Round>,
+    /// `[(i, j)]` counts the voters preferring `i` to `j`, for head-to-head
+    /// methods.
+    pub pairwise: Option<Array2<i32>>,
+    /// Ranked Pairs' pairs, strongest first; else empty.
+    pub locks: Vec<Lock>,
     /// Every candidate with the method's score for it, winner first.
     pub standings: Vec<(usize, f64)>,
 }
@@ -234,6 +251,22 @@ impl Scene {
                 eliminated: round.eliminated.map(|c| faction_of[c]),
             })
             .collect();
+        let pairwise = explanation.pairwise.map(|by_cand| {
+            let mut by_fac = Array2::zeros(by_cand.dim());
+            for ((i, j), &count) in by_cand.indexed_iter() {
+                by_fac[(faction_of[i], faction_of[j])] = count;
+            }
+            by_fac
+        });
+        let locks = explanation
+            .locks
+            .into_iter()
+            .map(|lock| Lock {
+                winner: faction_of[lock.winner],
+                loser: faction_of[lock.loser],
+                ..lock
+            })
+            .collect();
 
         Outcome {
             voter_positions,
@@ -242,6 +275,8 @@ impl Scene {
             ballots,
             totals,
             rounds,
+            pairwise,
+            locks,
             standings,
         }
     }
@@ -299,7 +334,13 @@ mod tests {
                 let counts = match (&outcome.totals, outcome.rounds.last()) {
                     (Some(totals), _) => totals.clone(),
                     (None, Some(last)) => last.tallies.iter().map(|t| t.unwrap_or(0)).collect(),
-                    (None, None) => panic!("{method:?} has neither totals nor rounds"),
+                    (None, None) => {
+                        // Everyone prefers 2 to each other candidate.
+                        let pairwise = outcome.pairwise.as_ref().expect("some count");
+                        let expected = [scene.nvtr as i32, scene.nvtr as i32, 0];
+                        assert_eq!(pairwise.row(2).to_vec(), expected, "{method:?}");
+                        continue;
+                    }
                 };
                 assert!(
                     counts

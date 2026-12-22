@@ -80,25 +80,6 @@ impl RangeVoting {
         })
     }
 
-    /// Fill `ballot` with a voter's scores, given their utilities `vscores`.
-    fn fill_ballot(&self, vscores: &ArrayView1<f64>, poll: Option<&Standings>, ballot: &mut [i32]) {
-        match self.strat {
-            Strategy::Honest => fill_range_ballot(vscores, self.nranks, ballot),
-            Strategy::Strategic => {
-                let poll = poll.expect("strategic Range needs an honest poll");
-                let score_break =
-                    (vscores[poll.winner().cand] + vscores[poll.runnerup().cand]) / 2.0;
-                fill_range_ballot_strat(
-                    vscores,
-                    self.nranks,
-                    ballot,
-                    score_break,
-                    self.strategic_stretch_factor,
-                );
-            }
-        }
-    }
-
     pub fn new_sim(&self, sim: &Sim) -> RangeVotingSim {
         RangeVotingSim {
             params: self.clone(),
@@ -114,8 +95,15 @@ impl MethodSim for RangeVotingSim {
     fn elect(&mut self, sim: &Sim, honest_rslt: Option<&Standings>) -> &Standings {
         self.tallies.fill(0);
         for vscores in sim.scores.outer_iter() {
-            self.params
-                .fill_ballot(&vscores, honest_rslt, &mut self.ballot);
+            let p = &self.params;
+            fill_scored_ballot(
+                p.strat,
+                p.nranks,
+                p.strategic_stretch_factor,
+                &vscores,
+                honest_rslt,
+                &mut self.ballot,
+            );
             for (tally, ballot) in self.tallies.iter_mut().zip(&self.ballot) {
                 *tally += ballot;
             }
@@ -128,7 +116,15 @@ impl MethodSim for RangeVotingSim {
     fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
         let standings = self.elect(sim, poll).clone();
         let scores = by_voter(sim.nvtr, sim.ncand, |ivtr, ballot| {
-            self.params.fill_ballot(&sim.scores.row(ivtr), poll, ballot);
+            let p = &self.params;
+            fill_scored_ballot(
+                p.strat,
+                p.nranks,
+                p.strategic_stretch_factor,
+                &sim.scores.row(ivtr),
+                poll,
+                ballot,
+            );
         });
         // Approval's scores are 0 or 1: marks, not numbers.
         let ballots = if self.params.nranks == 2 {
@@ -152,6 +148,28 @@ impl MethodSim for RangeVotingSim {
 
     fn colname(&self) -> String {
         self.params.colname()
+    }
+}
+
+/// Fill `ballot` with a voter's scores from 0 to `nranks - 1`, given their
+/// utilities `vscores`: Range's and STAR's ballots. Strategic voters stretch
+/// the scores of every candidate they like at least as well as the poll's
+/// front-runners on average, by `stretch_factor`.
+pub(super) fn fill_scored_ballot(
+    strat: Strategy,
+    nranks: i32,
+    stretch_factor: f64,
+    vscores: &ArrayView1<f64>,
+    poll: Option<&Standings>,
+    ballot: &mut [i32],
+) {
+    match strat {
+        Strategy::Honest => fill_range_ballot(vscores, nranks, ballot),
+        Strategy::Strategic => {
+            let poll = poll.expect("a strategic scored ballot needs an honest poll");
+            let score_break = (vscores[poll.winner().cand] + vscores[poll.runnerup().cand]) / 2.0;
+            fill_range_ballot_strat(vscores, nranks, ballot, score_break, stretch_factor);
+        }
     }
 }
 
