@@ -67,8 +67,8 @@ pub struct Round {
 }
 
 /// One pair in Ranked Pairs' lock list: `winner` beats `loser` head-to-head
-/// by `margin` votes, and the pair is `locked` in unless that would leave no
-/// candidate unbeaten among the pairs locked so far.
+/// by `margin` votes, and the pair is `locked` in unless it's a tie (margin
+/// 0) or would close a cycle among the pairs locked so far.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lock {
     pub winner: usize,

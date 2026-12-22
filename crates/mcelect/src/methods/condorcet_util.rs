@@ -6,7 +6,6 @@
 use std::fmt;
 
 use crate::sim::Sim;
-use ndarray::Array2;
 
 /// CandPair describes a pair-off for ranked systems: most voters rank the winner higher than the loser.
 /// margin is the difference in votes: winner votes minus loser votes.
@@ -36,45 +35,6 @@ pub fn find_candidate_pairoffs(pairs: &mut Vec<CandPair>, sim: &Sim) {
             }
         }
     }
-}
-
-pub fn lock_in(locked_in: &mut Array2<bool>, pair: &CandPair, set: bool) {
-    if pair.winner > pair.loser {
-        locked_in[(pair.loser, pair.winner)] = set; // (i, j) where j > i
-    } else {
-        locked_in[(pair.winner, pair.loser)] = set;
-    }
-}
-
-pub fn find_locked_in_winner(locked_in: &mut Array2<bool>, sim: &Sim) -> Option<usize> {
-    log::trace!("locked_in =\n{}", locked_in);
-    'candidate: for iwin in 0..sim.ncand {
-        let mut really_wins = false;
-        let pi1 = (0..iwin).map(|i| (i, iwin, -1));
-        let pi2 = (iwin + 1..sim.ncand).map(|j| (iwin, j, 1));
-        let pair_iter = pi1.chain(pi2);
-        for (i, j, i_is_iwin) in pair_iter {
-            log::trace!(
-                "iwin={}, i={}, j={}, locked_in? {}, i_beats_j_by={}",
-                iwin,
-                i,
-                j,
-                locked_in[(i, j)],
-                sim.i_beats_j_by[(i, j)]
-            );
-            if locked_in[(i, j)] {
-                if sim.i_beats_j_by[(i, j)] * i_is_iwin >= 0 {
-                    really_wins = true; // But keep looking -- must beat all other locked-in pairs
-                } else {
-                    continue 'candidate; // Not a winner
-                }
-            }
-        }
-        if really_wins {
-            return Some(iwin);
-        }
-    }
-    None // No candidate wins all races. Condorcet cycle.
 }
 
 /// find_any_condorcet_winner returns the index of some one of the

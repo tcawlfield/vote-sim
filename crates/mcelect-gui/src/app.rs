@@ -562,8 +562,8 @@ fn pairwise_table(
         });
 }
 
-/// Ranked Pairs' pairs, strongest first: each is locked in unless that would
-/// leave no candidate unbeaten among those locked so far.
+/// Ranked Pairs' pairs, strongest first: each is locked in unless it's a tie
+/// or would close a cycle among those locked so far.
 fn lock_list(ui: &mut egui::Ui, outcome: &Outcome) {
     if outcome.locks.is_empty() {
         return;
@@ -572,8 +572,8 @@ fn lock_list(ui: &mut egui::Ui, outcome: &Outcome) {
         .default_open(true)
         .show(ui, |ui| {
             ui.label(
-                "Each pair is locked in unless that leaves no one unbeaten. The \
-                 winner is unbeaten among the locked pairs.",
+                "Each pair is locked in unless it's a tie or would close a cycle. \
+                 The winner is unbeaten among the locked pairs.",
             );
             egui::Grid::new("lock_grid").striped(true).show(ui, |ui| {
                 for &Lock {
@@ -592,7 +592,11 @@ fn lock_list(ui: &mut egui::Ui, outcome: &Outcome) {
                     if locked {
                         ui.label("locked");
                     } else {
-                        ui.label(RichText::new("skipped").color(ui.visuals().warn_fg_color));
+                        let why = if margin == 0 { "tie" } else { "cycle" };
+                        ui.label(
+                            RichText::new(format!("skipped: {why}"))
+                                .color(ui.visuals().warn_fg_color),
+                        );
                     }
                     ui.end_row();
                 }
