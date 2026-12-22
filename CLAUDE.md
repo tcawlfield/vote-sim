@@ -28,6 +28,9 @@ for concepts (considerations, utilities, VSE) and NOTES.md for naming and the to
   candidate exactly once, winner first. Scores are method-specific; only the order is
   shared. Add every new method to `every_method()` in `methods/mod.rs`'s tests; the
   standings property test and the committee adapters' tests iterate over it.
+- `MethodSim::explain` (for the GUI) returns an `Explanation`: it calls `elect`, then
+  adds the ballots and counts. Keep ballot-filling in one function that both use, so
+  they can't drift; `every_explanation_matches_its_election` checks them.
 - Committee methods implement `MWMethodSim`. Any single-winner method becomes one through
   `TopStandings` (first k of one election) or `Sequential` (a fresh election per seat,
   on a reduced `Sim` built with `Sim::take_from_primary`); both use `Standalone`.

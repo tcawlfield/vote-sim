@@ -1,13 +1,14 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-use ndarray::Axis;
+use ndarray::ArrayView1;
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
-use super::MethodSim;
+use super::explain::by_voter;
 use super::results::{Standings, Strategy};
 use super::tallies::{Tallies, tally_votes, tie_rng};
+use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
 use rand::rngs::StdRng;
 
@@ -31,6 +32,7 @@ pub struct MultivoteSim {
     /// Settles ties for first; see [`tie_rng`].
     tie_rng: StdRng,
     cand_scores: Vec<f64>,
+    ballot: Tallies,
 }
 
 impl Multivote {
@@ -51,6 +53,46 @@ impl Multivote {
         })
     }
 
+    /// Fill `votes` with how many votes a voter gives each candidate, given
+    /// their `ranking` (favorite first) and `utilities`. Strategic voters give
+    /// them all to their favorite. Honest ones give each vote to the candidate
+    /// they like best, then like that candidate a little less (by a share of
+    /// their utility range, set by `spread_fact`), until the votes run out.
+    /// `cand_scores` is scratch space, one per candidate.
+    fn fill_ballot(
+        &self,
+        ranking: ArrayView1<usize>,
+        utilities: ArrayView1<f64>,
+        cand_scores: &mut [f64],
+        votes: &mut [i32],
+    ) {
+        votes.fill(0);
+        if let Strategy::Strategic = self.strat {
+            votes[ranking[0]] = self.votes;
+            return;
+        }
+        let ncand = utilities.len();
+        let min_score = utilities.iter().copied().reduce(f64::min).unwrap();
+        let ttl_score: f64 = utilities.iter().copied().sum();
+        cand_scores.clone_from_slice(utilities.as_slice().unwrap());
+
+        let reduction =
+            self.spread_fact * (ttl_score - min_score * ncand as f64) / (self.votes as f64);
+        for _ in 0..self.votes {
+            let mut max_score = cand_scores[0];
+            let mut best_cand = 0;
+            for (i, &score) in cand_scores.iter().enumerate().skip(1) {
+                if score > max_score {
+                    best_cand = i;
+                    max_score = score;
+                }
+            }
+            votes[best_cand] += 1;
+            cand_scores[best_cand] -= reduction;
+            log::trace!("votes for {best_cand}, scores are now {cand_scores:?}");
+        }
+    }
+
     pub fn new_sim(&self, sim: &Sim) -> MultivoteSim {
         MultivoteSim {
             p: self.clone(),
@@ -58,6 +100,7 @@ impl Multivote {
             standings: Standings::with_capacity(sim.ncand),
             tie_rng: tie_rng(&self.colname()),
             cand_scores: vec![0.0; sim.ncand],
+            ballot: vec![0; sim.ncand],
         }
     }
 }
@@ -65,46 +108,33 @@ impl Multivote {
 impl MethodSim for MultivoteSim {
     fn elect(&mut self, sim: &Sim, _honest_rslt: Option<&Standings>) -> &Standings {
         self.tallies.fill(0);
-        if let Strategy::Strategic = self.p.strat {
-            for ranks in sim.ranks.axis_iter(Axis(0)) {
-                self.tallies[ranks[0]] += self.p.votes;
-            }
-            tally_votes(&self.tallies, &mut self.standings, &mut self.tie_rng);
-            return &self.standings;
-        }
-
-        for (ivtr, utilities) in sim.scores.axis_iter(Axis(0)).enumerate() {
-            let min_score = utilities.iter().copied().reduce(f64::min).unwrap();
-            let ttl_score: f64 = utilities.iter().copied().sum();
-            self.cand_scores
-                .clone_from_slice(utilities.as_slice().unwrap());
-
-            let reduction = self.p.spread_fact * (ttl_score - min_score * sim.ncand as f64)
-                / (self.p.votes as f64);
-            log::debug!("  voter {} has reduction {}", ivtr, reduction);
-            for _ in 0..self.p.votes {
-                let mut max_score = self.cand_scores[0];
-                let mut best_cand = 0;
-                for (i, &score) in self.cand_scores.iter().enumerate().skip(1) {
-                    if score > max_score {
-                        best_cand = i;
-                        max_score = score;
-                    }
-                }
-                self.tallies[best_cand] += 1;
-                self.cand_scores[best_cand] -= reduction;
-                log::debug!(
-                    "Voter {} votes for {}, scores are now {:?}",
-                    ivtr,
-                    best_cand,
-                    self.cand_scores
-                );
+        for (ranking, utilities) in sim.ranks.rows().into_iter().zip(sim.scores.rows()) {
+            self.p
+                .fill_ballot(ranking, utilities, &mut self.cand_scores, &mut self.ballot);
+            for (tally, votes) in self.tallies.iter_mut().zip(&self.ballot) {
+                *tally += votes;
             }
         }
-
         log::debug!("Multivote tallies are: {:?}", self.tallies);
         tally_votes(&self.tallies, &mut self.standings, &mut self.tie_rng);
         &self.standings
+    }
+
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        let standings = self.elect(sim, poll).clone();
+        let marks = by_voter(sim.nvtr, sim.ncand, |ivtr, ballot| {
+            self.p.fill_ballot(
+                sim.ranks.row(ivtr),
+                sim.scores.row(ivtr),
+                &mut self.cand_scores,
+                ballot,
+            );
+        });
+        Explanation {
+            standings,
+            ballots: Ballots::Marks(marks),
+            totals: Some(self.tallies.clone()),
+        }
     }
 
     fn name(&self) -> String {
@@ -163,5 +193,35 @@ mod tests {
         let strat_results = smethod.elect(&sim, Some(&honest_results)).clone();
         assert_eq!(strat_results.winner().cand, 3);
         assert_eq!(strat_results.winner().score, 8.);
+    }
+
+    #[test]
+    fn explain_shows_how_each_voter_shares_their_votes() {
+        let mut sim = Sim::new(4, 2);
+        // As in test_multivoting: the reduction is 2.75, so 1 1 2 to the top three.
+        sim.scores = ndarray::array![[1.0, 2.0, 4.0, 7.0], [7.0, 1.0, 2.0, 4.0]];
+        sim.rank_candidates();
+        let multivote = |strat| {
+            Multivote {
+                strat,
+                votes: 4,
+                spread_fact: 1.1,
+                colname: ColName::default(),
+            }
+            .new_sim(&sim)
+        };
+
+        let honest = multivote(Strategy::Honest).explain(&sim, None);
+        assert_eq!(
+            honest.ballots,
+            Ballots::Marks(ndarray::array![[0, 1, 1, 2], [2, 0, 1, 1]])
+        );
+        assert_eq!(honest.totals, Some(vec![2, 1, 2, 3]));
+
+        let strategic = multivote(Strategy::Strategic).explain(&sim, None);
+        assert_eq!(
+            strategic.ballots,
+            Ballots::Marks(ndarray::array![[0, 0, 0, 4], [4, 0, 0, 0]])
+        );
     }
 }

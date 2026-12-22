@@ -1,13 +1,14 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-use ndarray::{ArrayView, Ix1};
+use ndarray::{ArrayView, ArrayView1, Ix1};
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
-use super::MethodSim;
+use super::explain::by_voter;
 use super::results::{Standings, Strategy};
 use super::tallies::{Tallies, tally_votes, tie_rng};
+use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
 use rand::rngs::StdRng;
 
@@ -79,6 +80,25 @@ impl RangeVoting {
         })
     }
 
+    /// Fill `ballot` with a voter's scores, given their utilities `vscores`.
+    fn fill_ballot(&self, vscores: &ArrayView1<f64>, poll: Option<&Standings>, ballot: &mut [i32]) {
+        match self.strat {
+            Strategy::Honest => fill_range_ballot(vscores, self.nranks, ballot),
+            Strategy::Strategic => {
+                let poll = poll.expect("strategic Range needs an honest poll");
+                let score_break =
+                    (vscores[poll.winner().cand] + vscores[poll.runnerup().cand]) / 2.0;
+                fill_range_ballot_strat(
+                    vscores,
+                    self.nranks,
+                    ballot,
+                    score_break,
+                    self.strategic_stretch_factor,
+                );
+            }
+        }
+    }
+
     pub fn new_sim(&self, sim: &Sim) -> RangeVotingSim {
         RangeVotingSim {
             params: self.clone(),
@@ -94,24 +114,8 @@ impl MethodSim for RangeVotingSim {
     fn elect(&mut self, sim: &Sim, honest_rslt: Option<&Standings>) -> &Standings {
         self.tallies.fill(0);
         for vscores in sim.scores.outer_iter() {
-            match self.params.strat {
-                Strategy::Honest => {
-                    fill_range_ballot(&vscores, self.params.nranks, &mut self.ballot);
-                }
-                Strategy::Strategic => {
-                    let pre_election = honest_rslt.expect("strategic Range needs an honest poll");
-                    let score_break = (vscores[pre_election.winner().cand]
-                        + vscores[pre_election.runnerup().cand])
-                        / 2.0;
-                    fill_range_ballot_strat(
-                        &vscores,
-                        self.params.nranks,
-                        &mut self.ballot,
-                        score_break,
-                        self.params.strategic_stretch_factor,
-                    );
-                }
-            }
+            self.params
+                .fill_ballot(&vscores, honest_rslt, &mut self.ballot);
             for (tally, ballot) in self.tallies.iter_mut().zip(&self.ballot) {
                 *tally += ballot;
             }
@@ -119,6 +123,23 @@ impl MethodSim for RangeVotingSim {
         log::debug!("{} tallies: {:?}", self.name(), self.tallies);
         tally_votes(&self.tallies, &mut self.standings, &mut self.tie_rng);
         &self.standings
+    }
+
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        let standings = self.elect(sim, poll).clone();
+        let scores = by_voter(sim.nvtr, sim.ncand, |ivtr, ballot| {
+            self.params.fill_ballot(&sim.scores.row(ivtr), poll, ballot);
+        });
+        Explanation {
+            standings,
+            // Approval's scores are 0 or 1: marks, not numbers.
+            ballots: if self.params.nranks == 2 {
+                Ballots::Marks(scores)
+            } else {
+                Ballots::Scores(scores)
+            },
+            totals: Some(self.tallies.clone()),
+        }
     }
 
     fn name(&self) -> String {
@@ -223,5 +244,34 @@ mod tests {
         .new_sim(&sim);
         let strat_results = method2.elect(&sim, Some(&honest_results)).clone();
         assert_eq!(strat_results.winner().cand, 1);
+    }
+
+    #[test]
+    fn explain_shows_scores_or_approval_marks() {
+        let mut sim = Sim::new(3, 2);
+        sim.scores = ndarray::array![[0., 5., 9.], [9., 0., 2.]];
+        let range = |nranks| {
+            RangeVoting {
+                strat: Strategy::Honest,
+                nranks,
+                strategic_stretch_factor: default_stretch(),
+                colname: ColName::default(),
+            }
+            .new_sim(&sim)
+        };
+
+        let scores = range(10).explain(&sim, None);
+        assert_eq!(
+            scores.ballots,
+            Ballots::Scores(ndarray::array![[0, 5, 9], [9, 0, 2]])
+        );
+        assert_eq!(scores.totals, Some(vec![9, 5, 11]));
+
+        let approval = range(2).explain(&sim, None);
+        assert_eq!(
+            approval.ballots,
+            Ballots::Marks(ndarray::array![[0, 1, 1], [1, 0, 0]])
+        );
+        assert_eq!(approval.totals, Some(vec![1, 1, 1]));
     }
 }

@@ -5,6 +5,7 @@ mod borda;
 mod btr_irv;
 mod colname;
 pub mod condorcet_util;
+mod explain;
 mod harmonic;
 mod instant_runoff;
 mod minimax;
@@ -24,6 +25,7 @@ mod top_standings;
 
 pub use borda::Borda;
 pub use colname::ColName;
+pub use explain::{Ballots, Explanation};
 pub use harmonic::Harmonic;
 pub use instant_runoff::InstantRunoff;
 pub use multivote::Multivote;
@@ -129,6 +131,21 @@ pub trait MethodSim {
     /// the standings of the method's [`Method::honest_poll`] this trial, and is
     /// `Some` exactly when that is.
     fn elect(&mut self, sim: &Sim, poll: Option<&Standings>) -> &Standings;
+
+    /// Hold this trial's election as [`Self::elect`] does, and record how it
+    /// went: the ballots and the counts behind the standings. For showing a
+    /// single election; it allocates, and the batch runner never calls it.
+    ///
+    /// The default shows only each voter's preference order. Every method is
+    /// to replace it (see `design_docs/educational-gui.md`, step 4).
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        Explanation {
+            standings: self.elect(sim, poll).clone(),
+            ballots: Ballots::Ranked(sim.ranks.clone()),
+            totals: None,
+        }
+    }
+
     fn name(&self) -> String;
     fn colname(&self) -> String;
 }
@@ -188,6 +205,8 @@ pub trait MWMethodSim {
 mod tests {
     use super::*;
     use crate::considerations::{Consideration, ConsiderationSimKind};
+    use crate::methods::test_utils::random_elections;
+    use ndarray::Axis;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
 
@@ -247,5 +266,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `explain` holds the same election as `elect`, with a ballot for every
+    /// voter, and any totals are those ballots added up.
+    #[test]
+    fn every_explanation_matches_its_election() {
+        random_elections(|sim| {
+            for method in every_method() {
+                let poll = method
+                    .honest_poll()
+                    .map(|honest| honest.new_sim(sim).elect(sim, None).clone());
+                let standings = method.new_sim(sim).elect(sim, poll.as_ref()).clone();
+                let explanation = method.new_sim(sim).explain(sim, poll.as_ref());
+                assert_eq!(explanation.standings, standings, "{method:?}");
+                match &explanation.ballots {
+                    Ballots::Ranked(ranks) => {
+                        assert_eq!(ranks.nrows(), sim.nvtr, "{method:?}");
+                    }
+                    Ballots::Marks(ballots) | Ballots::Scores(ballots) => {
+                        assert_eq!(ballots.dim(), (sim.nvtr, sim.ncand), "{method:?}");
+                        let sums = ballots.sum_axis(Axis(0)).to_vec();
+                        assert_eq!(explanation.totals, Some(sums), "{method:?}");
+                    }
+                }
+            }
+        });
     }
 }

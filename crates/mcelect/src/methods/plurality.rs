@@ -1,10 +1,12 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-use super::MethodSim;
+use super::explain::by_voter;
 use super::results::{Standings, Strategy};
 use super::tallies::{Tallies, tally_votes, tie_rng};
+use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
+use ndarray::ArrayView1;
 use rand::rngs::StdRng;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +77,23 @@ impl Plurality {
         })
     }
 
+    /// The candidate a voter votes for, given their `ranking` (favorite
+    /// first): their favorite if honest, else whichever of the poll's top two
+    /// they rank higher.
+    fn vote(&self, ranking: ArrayView1<usize>, poll: Option<&Standings>) -> usize {
+        match self.strat {
+            Strategy::Honest => ranking[0],
+            Strategy::Strategic => {
+                let poll = poll.expect("strategic Plurality needs an honest poll");
+                let front_runners = [poll.winner().cand, poll.runnerup().cand];
+                *ranking
+                    .iter()
+                    .find(|icand| front_runners.contains(icand))
+                    .expect("every candidate is ranked")
+            }
+        }
+    }
+
     pub fn new_sim(&self, sim: &Sim) -> PluralitySim {
         PluralitySim {
             params: self.clone(),
@@ -87,25 +106,10 @@ impl Plurality {
 
 impl MethodSim for PluralitySim {
     fn elect(&mut self, sim: &Sim, honest_rslt: Option<&Standings>) -> &Standings {
-        match self.params.strat {
-            Strategy::Honest => {
-                self.tallies.fill(0);
-                for &ivtr in sim.ranks.column(0) {
-                    self.tallies[ivtr] += 1;
-                }
-            }
-            Strategy::Strategic => {
-                let pre_poll = honest_rslt.expect("strategic Plurality needs an honest poll");
-                self.tallies.fill(0);
-                for vtr_ranks in sim.ranks.rows() {
-                    for &icand in vtr_ranks {
-                        if icand == pre_poll.winner().cand || icand == pre_poll.runnerup().cand {
-                            self.tallies[icand] += 1;
-                            break;
-                        }
-                    }
-                }
-            }
+        self.tallies.fill(0);
+        for ranking in sim.ranks.rows() {
+            let choice = self.params.vote(ranking, honest_rslt);
+            self.tallies[choice] += 1;
         }
         log::debug!(
             "Plurality votes ({:?}): {:?}",
@@ -114,6 +118,18 @@ impl MethodSim for PluralitySim {
         );
         tally_votes(&self.tallies, &mut self.standings, &mut self.tie_rng);
         &self.standings
+    }
+
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        let standings = self.elect(sim, poll).clone();
+        let marks = by_voter(sim.nvtr, sim.ncand, |ivtr, marks| {
+            marks[self.params.vote(sim.ranks.row(ivtr), poll)] = 1;
+        });
+        Explanation {
+            standings,
+            ballots: Ballots::Marks(marks),
+            totals: Some(self.tallies.clone()),
+        }
     }
 
     fn name(&self) -> String {
@@ -255,5 +271,30 @@ mod tests {
         let s = strategic(&sim);
         assert_eq!(s.colname(), "pl_s");
         assert_eq!(s.name(), "Plurality, Strategic");
+    }
+
+    #[test]
+    fn explain_marks_the_candidate_each_voter_votes_for() {
+        let mut sim = sim_from_scores(&[
+            (&[3., 1., 0.], 2), // 0 > 1 > 2
+            (&[1., 3., 0.], 1), // 1 > 0 > 2
+            (&[0., 1., 3.], 1), // 2 > 1 > 0
+        ]);
+        sim.rank_candidates();
+
+        let honest = honest(&sim).explain(&sim, None);
+        assert_eq!(
+            honest.ballots,
+            Ballots::Marks(ndarray::array![[1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]])
+        );
+        assert_eq!(honest.totals, Some(vec![2, 1, 1]));
+
+        // The poll's top two are 0 and 1: the last voter settles for 1.
+        let strategic = strategic(&sim).explain(&sim, Some(&honest.standings));
+        assert_eq!(
+            strategic.ballots,
+            Ballots::Marks(ndarray::array![[1, 0, 0], [1, 0, 0], [0, 1, 0], [0, 1, 0]])
+        );
+        assert_eq!(strategic.totals, Some(vec![2, 2, 0]));
     }
 }

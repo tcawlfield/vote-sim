@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–3 done.
+Status: in progress. Steps 1–3 and 4a done.
 
 ## Goals
 
@@ -74,12 +74,38 @@ per method, and the "behind the scenes" view.
    Chrome on Linux often withholds, while glow falls back to WebGL1. Release
    `.wasm` 4.4 MB, 1.8 MB gzipped, before any size tuning. Without WebGL the
    page says why instead of staying blank.
-4. [ ] `Explain` trait: an optional per-method trace, kept off the election
-   path. A few display kinds should cover every method:
-   - tallies (Plurality, Approval, Range, Borda)
-   - elimination rounds (IRV, BTR-IRV)
-   - pairwise matrix with the Smith set (Minimax, Ranked Pairs)
-   - scores then runoff (STAR)
+4. `MethodSim::explain`: an election as `elect` holds it, plus what `elect`
+   doesn't keep, as an `Explanation` (`methods/explain.rs`). `elect` is
+   unchanged, so the batch path costs nothing; `explain` calls it first, so
+   the two can't disagree. Each method's ballot-filling moved into a function
+   both call. A property test over `every_method()` checks the standings
+   match and the totals add up the ballots. The GUI shows one row per ballot
+   and the counts in collapsible sections below the table (which needs only
+   about three rows: the scroll-to-voter does the rest).
+   - [x] 4a. `Ballots` (Ranked; Marks for Plurality, Approval and Multivote;
+     Scores for Range and Borda) and `totals`, for Plurality, Approval/Range,
+     Borda and Multivote. A default `explain` (preference order only) covers
+     the rest for now. GUI: per-candidate ballot columns (Plurality's dot and
+     Approval's check are painted; egui's fonts lack the glyphs), a totals
+     footer under them with the winner highlighted.
+   - [ ] 4b. Elimination rounds for IRV and BTR-IRV: per round, the tallies
+     (blank once out), whom each ballot counts for (to outline on hover), the
+     eliminated, and BTR-IRV's bottom two, pairwise winner first. `explain`
+     recounts each round from `elect`'s elimination order.
+   - [ ] 4c. A pairwise table (voters preferring row to column) for STAR,
+     Minimax, Ranked Pairs and BTR-IRV, with the cells the hovered ballot
+     adds to highlighted (`Ballots::prefers`). STAR highlights its top two;
+     Minimax adds a worst-margin column and highlights each row's worst cell;
+     Ranked Pairs adds its lock list (pairs by margin, locked or skipped).
+     Check first that RP's lock test ("someone is still unbeaten") matches
+     the textbook "doesn't close a cycle": the two differ when a cycle forms
+     below the leader, and the lock list would show it. Then remove the
+     default `explain`.
+   - [ ] Later: a digraph for Ranked Pairs without a layout algorithm:
+     candidates in a column in finishing order, locked edges (all pointing
+     down) as solid arcs on one side, skipped ones dotted on the other.
+   - [ ] Later: Range and STAR report each voter's score thresholds, drawn as
+     circles around the hovered voter.
 5. [ ] Yee regions for a selected faction or candidate.
 6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
    other considerations.
@@ -95,6 +121,11 @@ per method, and the "behind the scenes" view.
 - **Strategic methods** need a poll: run the honest pre-poll on the same
   layout, as the runner does.
 - **Layout**: space on the left; ballots above the explanation on the right;
-  method picker on top. To be tried, not settled.
+  method picker on top. Plan for at least 900 px of height. A phone in
+  landscape might want three columns: space, ballots, explanation.
+- **Voter factions shown apart from candidates** (faction symbols, candidate
+  letters). Every `Electorate` faction brings a candidate, so there can't be
+  more voter factions than candidates; the controls enforce that, and a
+  faction with no popularity is hidden.
 - Should the GUI ever run many trials (VSE for a configuration)? That would
   mean exposing `TrialRunner` outside `batch`.

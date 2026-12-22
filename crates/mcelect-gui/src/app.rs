@@ -8,6 +8,8 @@
 use eframe::egui::{self, Align, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 
+use mcelect::methods::Ballots;
+
 use crate::scene::{Faction, MAX_VOTERS, MethodChoice, Outcome, Scene};
 
 /// One color and letter per candidate (and its faction).
@@ -33,6 +35,7 @@ const NEW_FACTION_SPOTS: [[f64; 2]; MAX_CANDIDATES] = [
 ];
 
 const VOTER_RADIUS: f32 = 3.5;
+const ROW_HEIGHT: f32 = 20.0;
 const CANDIDATE_RADIUS: f32 = 10.0;
 const CENTER_RADIUS: f32 = 7.0;
 
@@ -74,7 +77,7 @@ impl eframe::App for App {
                     Some(outcome) => {
                         results(ui, outcome);
                         ui.separator();
-                        hover = ballot_table(ui, outcome, self.hover);
+                        hover = ballot_table(ui, outcome, self.scene.method, self.hover);
                     }
                     None => {
                         ui.label("Give some faction a nonzero popularity to hold an election.");
@@ -144,26 +147,64 @@ fn results(ui: &mut egui::Ui, outcome: &Outcome) {
         ui.heading("Winner:");
         ui.heading(chip(outcome.winner()));
     });
-    ui.horizontal_wrapped(|ui| {
-        for &(ifac, score) in &outcome.standings {
-            ui.label(chip(ifac));
-            ui.label(format!("{score}"));
-            ui.add_space(8.0);
+    match &outcome.totals {
+        Some(totals) => {
+            let top = totals.iter().max();
+            if totals.iter().filter(|&t| Some(t) == top).count() > 1 {
+                ui.label("Tied for the most; a coin toss decided.");
+            }
         }
-    });
+        None => {
+            ui.horizontal_wrapped(|ui| {
+                for &(ifac, score) in &outcome.standings {
+                    ui.label(chip(ifac));
+                    ui.label(format!("{score}"));
+                    ui.add_space(8.0);
+                }
+            });
+        }
+    }
+}
+
+/// What a row of the ballot table shows, for each method.
+fn ballot_caption(method: MethodChoice) -> &'static str {
+    match method {
+        MethodChoice::Plurality => "Each voter marks their favorite.",
+        MethodChoice::Approval => {
+            "Each voter approves the candidates in the better half of their range."
+        }
+        MethodChoice::Range => "Each voter scores their favorite 5 and their least favorite 0.",
+        MethodChoice::Borda => "Points for each voter's ranking: last place 1, then 2, and so on.",
+        MethodChoice::Multivote => "Each voter spreads 3 votes over the candidates they like most.",
+    }
 }
 
 /// The ballot table, highlighting (and, for a canvas hover, scrolling to) the
-/// hovered voter. Returns the voter whose row the pointer is over.
-fn ballot_table(ui: &mut egui::Ui, outcome: &Outcome, hover: Option<Hover>) -> Option<Hover> {
+/// hovered voter, with any totals in a footer underneath. Returns the voter
+/// whose row the pointer is over.
+fn ballot_table(
+    ui: &mut egui::Ui,
+    outcome: &Outcome,
+    method: MethodChoice,
+    hover: Option<Hover>,
+) -> Option<Hover> {
     ui.heading("Ballots");
-    ui.label("Each voter's honest preference order, best first.");
-    let mut table = TableBuilder::new(ui)
-        .striped(true)
-        .sense(Sense::hover())
-        .column(Column::auto())
-        .column(Column::auto())
-        .column(Column::remainder());
+    ui.label(ballot_caption(method));
+    let ncand = outcome.standings.len();
+    let by_candidate = !matches!(outcome.ballots, Ballots::Ranked(_));
+    // Room below the scrolling rows for the header and any totals.
+    let below = if outcome.totals.is_some() { 3.0 } else { 1.5 } * ROW_HEIGHT;
+    let scroll_height = ui.available_height() - below;
+
+    let mut table = ballot_columns(
+        TableBuilder::new(ui).id_salt("ballots"),
+        ncand,
+        by_candidate,
+    )
+    .striped(true)
+    .sense(Sense::hover())
+    .min_scrolled_height(3.0 * ROW_HEIGHT)
+    .max_scroll_height(scroll_height);
     if let Some(Hover {
         voter,
         from_canvas: true,
@@ -174,19 +215,27 @@ fn ballot_table(ui: &mut egui::Ui, outcome: &Outcome, hover: Option<Hover>) -> O
 
     let mut row_hover = None;
     table
-        .header(20.0, |mut header| {
+        .header(ROW_HEIGHT, |mut header| {
             header.col(|ui| {
                 ui.strong("Voter");
             });
             header.col(|ui| {
                 ui.strong("Faction");
             });
-            header.col(|ui| {
-                ui.strong("Preference");
-            });
+            if by_candidate {
+                for ifac in 0..ncand {
+                    header.col(|ui| {
+                        ui.centered_and_justified(|ui| ui.label(chip(ifac)));
+                    });
+                }
+            } else {
+                header.col(|ui| {
+                    ui.strong("Preference");
+                });
+            }
         })
         .body(|body| {
-            body.rows(20.0, outcome.rankings.len(), |mut row| {
+            body.rows(ROW_HEIGHT, outcome.voter_factions.len(), |mut row| {
                 let ivtr = row.index();
                 row.set_selected(hover.is_some_and(|h| h.voter == ivtr));
                 row.col(|ui| {
@@ -195,13 +244,29 @@ fn ballot_table(ui: &mut egui::Ui, outcome: &Outcome, hover: Option<Hover>) -> O
                 row.col(|ui| {
                     ui.label(chip(outcome.voter_factions[ivtr]));
                 });
-                row.col(|ui| {
-                    ui.horizontal(|ui| {
-                        for &ifac in &outcome.rankings[ivtr] {
-                            ui.label(chip(ifac));
+                match &outcome.ballots {
+                    Ballots::Ranked(ranks) => {
+                        row.col(|ui| {
+                            ui.horizontal(|ui| {
+                                for &ifac in ranks.row(ivtr) {
+                                    ui.label(chip(ifac));
+                                }
+                            });
+                        });
+                    }
+                    Ballots::Marks(marks) => {
+                        for &votes in marks.row(ivtr) {
+                            row.col(|ui| mark(ui, method, votes));
                         }
-                    });
-                });
+                    }
+                    Ballots::Scores(scores) => {
+                        for &score in scores.row(ivtr) {
+                            row.col(|ui| {
+                                ui.centered_and_justified(|ui| ui.label(score.to_string()));
+                            });
+                        }
+                    }
+                }
                 if row.response().hovered() {
                     row_hover = Some(Hover {
                         voter: ivtr,
@@ -210,7 +275,66 @@ fn ballot_table(ui: &mut egui::Ui, outcome: &Outcome, hover: Option<Hover>) -> O
                 }
             });
         });
+
+    if let Some(totals) = &outcome.totals {
+        ui.add_space(ui.spacing().item_spacing.y);
+        ballot_columns(TableBuilder::new(ui).id_salt("totals"), ncand, true)
+            .vscroll(false)
+            .body(|mut body| {
+                body.row(ROW_HEIGHT, |mut row| {
+                    row.col(|ui| {
+                        ui.strong("Total");
+                    });
+                    row.col(|_| {});
+                    for (ifac, total) in totals.iter().enumerate() {
+                        let mut text = RichText::new(total.to_string()).strong();
+                        if ifac == outcome.winner() {
+                            text = text.color(Color32::BLACK).background_color(Color32::GOLD);
+                        }
+                        row.col(|ui| {
+                            ui.centered_and_justified(|ui| ui.label(text));
+                        });
+                    }
+                });
+            });
+    }
     row_hover
+}
+
+/// The ballot table's columns: voter, faction, then a column per candidate,
+/// or one for a preference order. The totals footer shares them, so its
+/// numbers sit under their candidates.
+fn ballot_columns(table: TableBuilder<'_>, ncand: usize, by_candidate: bool) -> TableBuilder<'_> {
+    let table = table
+        .column(Column::exact(44.0))
+        .column(Column::exact(52.0));
+    if by_candidate {
+        table.columns(Column::exact(34.0), ncand)
+    } else {
+        table.column(Column::remainder())
+    }
+}
+
+/// A Marks ballot's cell: blank for no votes, a dot for Plurality's vote, a
+/// check for an approval, else the number of votes. The dot and check are
+/// drawn: egui's default fonts have neither.
+fn mark(ui: &mut egui::Ui, method: MethodChoice, votes: i32) {
+    let center = ui.max_rect().center();
+    let stroke = Stroke::new(2.0, ui.visuals().strong_text_color());
+    match (method, votes) {
+        (_, 0) => {}
+        (MethodChoice::Plurality, _) => {
+            ui.painter().circle_filled(center, 4.0, stroke.color);
+        }
+        (MethodChoice::Approval, _) => {
+            let at = |x: f32, y: f32| center + Vec2::new(x, y);
+            ui.painter()
+                .line(vec![at(-5.0, 0.0), at(-1.5, 4.0), at(5.0, -4.5)], stroke);
+        }
+        _ => {
+            ui.centered_and_justified(|ui| ui.label(votes.to_string()));
+        }
+    }
 }
 
 /// Draw the issue space and handle dragging. `hover` is a voter hovered in the
@@ -259,9 +383,21 @@ fn issue_space(
         }
         if let Some(ivtr) = highlighted {
             let pos = view.to_screen(outcome.voter_positions[ivtr]);
-            let first_choice = outcome.rankings[ivtr][0];
-            let target = view.to_screen(scene.factions[first_choice].candidate);
-            painter.line_segment([pos, target], Stroke::new(1.5, COLORS[first_choice]));
+            // Lines to the candidates a voter marked, or else to their favorite.
+            let marked: Vec<usize> = match &outcome.ballots {
+                Ballots::Marks(marks) => marks
+                    .row(ivtr)
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &votes)| votes > 0)
+                    .map(|(ifac, _)| ifac)
+                    .collect(),
+                _ => vec![outcome.rankings[ivtr][0]],
+            };
+            for ifac in marked {
+                let target = view.to_screen(scene.factions[ifac].candidate);
+                painter.line_segment([pos, target], Stroke::new(1.5, COLORS[ifac]));
+            }
             painter.circle(
                 pos,
                 VOTER_RADIUS + 2.0,

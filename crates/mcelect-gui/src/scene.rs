@@ -13,8 +13,9 @@
 use mcelect::considerations::{
     Consideration, ConsiderationSimKind, DistanceFunction, Electorate, PositionDistribution,
 };
-use mcelect::methods::Method;
+use mcelect::methods::{Ballots, Method};
 use mcelect::sim::Sim;
+use ndarray::Array2;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
@@ -38,15 +39,27 @@ pub struct Faction {
 pub enum MethodChoice {
     Plurality,
     Approval,
+    Range,
+    Borda,
+    Multivote,
 }
 
 impl MethodChoice {
-    pub const ALL: [MethodChoice; 2] = [MethodChoice::Plurality, MethodChoice::Approval];
+    pub const ALL: [MethodChoice; 5] = [
+        MethodChoice::Plurality,
+        MethodChoice::Approval,
+        MethodChoice::Range,
+        MethodChoice::Borda,
+        MethodChoice::Multivote,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             MethodChoice::Plurality => "Plurality",
             MethodChoice::Approval => "Approval",
+            MethodChoice::Range => "Range (0-5)",
+            MethodChoice::Borda => "Borda",
+            MethodChoice::Multivote => "Multivote (3 votes)",
         }
     }
 
@@ -55,6 +68,11 @@ impl MethodChoice {
         let json = match self {
             MethodChoice::Plurality => r#"{"Plurality": {"strat": "Honest"}}"#,
             MethodChoice::Approval => r#"{"Range": {"strat": "Honest", "nranks": 2}}"#,
+            MethodChoice::Range => r#"{"Range": {"strat": "Honest", "nranks": 6}}"#,
+            MethodChoice::Borda => r#"{"Borda": {"strat": "Honest"}}"#,
+            MethodChoice::Multivote => {
+                r#"{"Multivote": {"strat": "Honest", "votes": 3, "spread_fact": 1.0}}"#
+            }
         };
         serde_json::from_str(json).expect("a valid method")
     }
@@ -80,6 +98,10 @@ pub struct Outcome {
     pub voter_factions: Vec<usize>,
     /// Each voter's honest preference order, best first.
     pub rankings: Vec<Vec<usize>>,
+    /// Every voter's ballot as the method read it.
+    pub ballots: Ballots,
+    /// Each candidate's total over all ballots, for methods that add them up.
+    pub totals: Option<Vec<i32>>,
     /// Every candidate with the method's score for it, winner first.
     pub standings: Vec<(usize, f64)>,
 }
@@ -167,17 +189,40 @@ impl Scene {
             .map(|ranking| ranking.iter().map(|&icand| faction_of[icand]).collect())
             .collect();
         let mut method = self.method.method().new_sim(&sim);
-        let standings = method
-            .elect(&sim, None)
+        let explanation = method.explain(&sim, None);
+        let standings = explanation
+            .standings
             .order()
             .iter()
             .map(|r| (faction_of[r.cand], r.score))
             .collect();
+        // Move every candidate's column to its faction's.
+        let by_faction = |by_cand: Array2<i32>| {
+            let mut table = Array2::zeros(by_cand.dim());
+            for (icand, column) in by_cand.columns().into_iter().enumerate() {
+                table.column_mut(faction_of[icand]).assign(&column);
+            }
+            table
+        };
+        let ballots = match explanation.ballots {
+            Ballots::Ranked(ranks) => Ballots::Ranked(ranks.mapv(|icand| faction_of[icand])),
+            Ballots::Marks(marks) => Ballots::Marks(by_faction(marks)),
+            Ballots::Scores(scores) => Ballots::Scores(by_faction(scores)),
+        };
+        let totals = explanation.totals.map(|by_cand| {
+            let mut totals = vec![0; by_cand.len()];
+            for (icand, total) in by_cand.into_iter().enumerate() {
+                totals[faction_of[icand]] = total;
+            }
+            totals
+        });
 
         Outcome {
             voter_positions,
             voter_factions: esim.voter_factions().to_vec(),
             rankings,
+            ballots,
+            totals,
             standings,
         }
     }
@@ -222,6 +267,16 @@ mod tests {
                 let outcome = scene.run();
                 assert_eq!(outcome.winner(), 2, "{method:?}, seed {seed}");
                 assert!(outcome.rankings.iter().all(|r| r[0] == 2));
+                let totals = outcome
+                    .totals
+                    .expect("every offered method adds up ballots");
+                assert!(
+                    totals
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &t)| i == 2 || t < totals[2]),
+                    "{method:?}, seed {seed}: {totals:?}"
+                );
             }
         }
     }
