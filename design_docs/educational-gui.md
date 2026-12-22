@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–3 and 4a done.
+Status: in progress. Steps 1–3, 4a and 4b done.
 
 ## Goals
 
@@ -88,10 +88,14 @@ per method, and the "behind the scenes" view.
      the rest for now. GUI: per-candidate ballot columns (Plurality's dot and
      Approval's check are painted; egui's fonts lack the glyphs), a totals
      footer under them with the winner highlighted.
-   - [ ] 4b. Elimination rounds for IRV and BTR-IRV: per round, the tallies
-     (blank once out), whom each ballot counts for (to outline on hover), the
-     eliminated, and BTR-IRV's bottom two, pairwise winner first. `explain`
-     recounts each round from `elect`'s elimination order.
+   - [x] 4b. Elimination rounds for IRV and BTR-IRV (`Explanation::rounds`):
+     per round, the tallies (blank once out), whom each ballot counts for
+     (outlined on hover), the eliminated, and BTR-IRV's bottom two, the one
+     kept first. `explain` recounts each round from `elect`'s elimination
+     order, with the same `favorites_remaining` that `elect` counts with;
+     BTR-IRV's `elect` records the bottom two. GUI: a collapsible rounds
+     table in a bottom panel, so the ballot table takes the height left.
+     The right panel is 380 px wide by default, to fit six candidates.
    - [ ] 4c. A pairwise table (voters preferring row to column) for STAR,
      Minimax, Ranked Pairs and BTR-IRV, with the cells the hovered ballot
      adds to highlighted (`Ballots::prefers`). STAR highlights its top two;

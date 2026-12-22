@@ -25,7 +25,7 @@ mod top_standings;
 
 pub use borda::Borda;
 pub use colname::ColName;
-pub use explain::{Ballots, Explanation};
+pub use explain::{Ballots, Explanation, Round};
 pub use harmonic::Harmonic;
 pub use instant_runoff::InstantRunoff;
 pub use multivote::Multivote;
@@ -139,11 +139,10 @@ pub trait MethodSim {
     /// The default shows only each voter's preference order. Every method is
     /// to replace it (see `design_docs/educational-gui.md`, step 4).
     fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
-        Explanation {
-            standings: self.elect(sim, poll).clone(),
-            ballots: Ballots::Ranked(sim.ranks.clone()),
-            totals: None,
-        }
+        Explanation::new(
+            self.elect(sim, poll).clone(),
+            Ballots::Ranked(sim.ranks.clone()),
+        )
     }
 
     fn name(&self) -> String;
@@ -280,6 +279,7 @@ mod tests {
                 let standings = method.new_sim(sim).elect(sim, poll.as_ref()).clone();
                 let explanation = method.new_sim(sim).explain(sim, poll.as_ref());
                 assert_eq!(explanation.standings, standings, "{method:?}");
+                check_rounds(&explanation, &method);
                 match &explanation.ballots {
                     Ballots::Ranked(ranks) => {
                         assert_eq!(ranks.nrows(), sim.nvtr, "{method:?}");
@@ -292,5 +292,44 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// An elimination count's rounds, one per candidate out plus the last,
+    /// each counting every ballot for a candidate still standing.
+    fn check_rounds(explanation: &Explanation, method: &Method) {
+        let rounds = &explanation.rounds;
+        let eliminates = matches!(method, Method::InstantRunoff(_) | Method::BtrIrv(_));
+        assert_eq!(!rounds.is_empty(), eliminates, "{method:?}");
+        let Some((last, earlier)) = rounds.split_last() else {
+            return;
+        };
+        assert_eq!(last.eliminated, None, "{method:?}");
+        assert!(earlier.iter().all(|r| r.eliminated.is_some()), "{method:?}");
+
+        let mut out = vec![false; explanation.standings.order().len()];
+        for round in rounds {
+            for (icand, &tally) in round.tallies.iter().enumerate() {
+                let votes = round.vote_of.iter().filter(|&&c| c == icand).count() as i32;
+                let expected = (!out[icand]).then_some(votes);
+                assert_eq!(tally, expected, "{method:?}, candidate {icand}: {round:?}");
+            }
+            if let Some(icand) = round.eliminated {
+                // Its place in the standings carries its votes when it went out.
+                let place = explanation
+                    .standings
+                    .order()
+                    .iter()
+                    .find(|r| r.cand == icand);
+                assert_eq!(
+                    round.tallies[icand].map(f64::from),
+                    place.map(|r| r.score),
+                    "{method:?}"
+                );
+                if let Some((_, lost)) = round.bottom_two {
+                    assert_eq!(lost, icand, "{method:?}");
+                }
+                out[icand] = true;
+            }
+        }
     }
 }

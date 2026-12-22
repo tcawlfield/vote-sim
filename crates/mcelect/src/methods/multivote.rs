@@ -131,9 +131,8 @@ impl MethodSim for MultivoteSim {
             );
         });
         Explanation {
-            standings,
-            ballots: Ballots::Marks(marks),
             totals: Some(self.tallies.clone()),
+            ..Explanation::new(standings, Ballots::Marks(marks))
         }
     }
 

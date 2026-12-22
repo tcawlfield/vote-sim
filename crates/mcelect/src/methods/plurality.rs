@@ -126,9 +126,8 @@ impl MethodSim for PluralitySim {
             marks[self.params.vote(sim.ranks.row(ivtr), poll)] = 1;
         });
         Explanation {
-            standings,
-            ballots: Ballots::Marks(marks),
             totals: Some(self.tallies.clone()),
+            ..Explanation::new(standings, Ballots::Marks(marks))
         }
     }
 

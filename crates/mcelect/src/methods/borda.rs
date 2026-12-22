@@ -170,9 +170,8 @@ impl MethodSim for BordaSim {
                 .fill_ballot(sim.ranks.row(ivtr), sim.scores.row(ivtr), poll, ballot);
         });
         Explanation {
-            standings,
-            ballots: Ballots::Scores(points),
             totals: Some(self.tallies.clone()),
+            ..Explanation::new(standings, Ballots::Scores(points))
         }
     }
 

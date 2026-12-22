@@ -11,7 +11,9 @@
 
 use ndarray::Array2;
 
-use super::Standings;
+use super::tallies::favorites_remaining;
+use super::{ElectResult, Standings};
+use crate::sim::Sim;
 
 /// One election, step by step: the ballots, then the counts that decided it.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +24,36 @@ pub struct Explanation {
     /// Each candidate's total over every ballot, for methods that add them
     /// up: the column sums of [`Ballots::Marks`] or [`Ballots::Scores`].
     pub totals: Option<Vec<i32>>,
+    /// The rounds of an elimination count (IRV, BTR-IRV), first to last;
+    /// empty for other methods.
+    pub rounds: Vec<Round>,
+}
+
+impl Explanation {
+    /// The result and ballots, with no counts yet.
+    pub(crate) fn new(standings: Standings, ballots: Ballots) -> Explanation {
+        Explanation {
+            standings,
+            ballots,
+            totals: None,
+            rounds: Vec::new(),
+        }
+    }
+}
+
+/// One round of an elimination count: every ballot counts for its voter's
+/// favorite among the candidates still standing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Round {
+    /// Each candidate's votes this round, `None` once eliminated.
+    pub tallies: Vec<Option<i32>>,
+    /// The candidate each voter's ballot counts for this round.
+    pub vote_of: Vec<usize>,
+    /// BTR-IRV's bottom two, the one kept first: it beats the other
+    /// head-to-head (or ties, and has more votes).
+    pub bottom_two: Option<(usize, usize)>,
+    /// The candidate who goes out after this round; `None` in the last.
+    pub eliminated: Option<usize>,
 }
 
 /// Every voter's ballot, one row per voter, in the form the method reads.
@@ -49,4 +81,31 @@ pub(crate) fn by_voter(
         fill(ivtr, row.as_slice_mut().expect("a standard-layout row"));
     }
     table
+}
+
+/// Recount an elimination count round by round, given who went out in each
+/// (`out_order`, from `elect`). The last round is the one after the last
+/// elimination.
+pub(crate) fn elimination_rounds(sim: &Sim, out_order: &[ElectResult]) -> Vec<Round> {
+    let mut eliminated = vec![false; sim.ncand];
+    let mut rounds = Vec::with_capacity(out_order.len() + 1);
+    for iround in 0..=out_order.len() {
+        let vote_of: Vec<usize> = favorites_remaining(sim, &eliminated).collect();
+        let mut tallies: Vec<Option<i32>> =
+            eliminated.iter().map(|&out| (!out).then_some(0)).collect();
+        for &icand in &vote_of {
+            *tallies[icand].as_mut().expect("votes go to those standing") += 1;
+        }
+        let out = out_order.get(iround).map(|r| r.cand);
+        if let Some(icand) = out {
+            eliminated[icand] = true;
+        }
+        rounds.push(Round {
+            tallies,
+            vote_of,
+            bottom_two: None,
+            eliminated: out,
+        });
+    }
+    rounds
 }

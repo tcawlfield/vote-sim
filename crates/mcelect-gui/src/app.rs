@@ -8,7 +8,7 @@
 use eframe::egui::{self, Align, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 
-use mcelect::methods::Ballots;
+use mcelect::methods::{Ballots, Round};
 
 use crate::scene::{Faction, MAX_VOTERS, MethodChoice, Outcome, Scene};
 
@@ -36,6 +36,11 @@ const NEW_FACTION_SPOTS: [[f64; 2]; MAX_CANDIDATES] = [
 
 const VOTER_RADIUS: f32 = 3.5;
 const ROW_HEIGHT: f32 = 20.0;
+/// Table columns: voter, faction or round labels, and one per candidate.
+const LABEL_WIDTH: f32 = 44.0;
+const CANDIDATE_WIDTH: f32 = 28.0;
+/// Behind a candidate's votes in the round they go out.
+const ELIMINATED: Color32 = Color32::from_rgb(0x8b, 0x1a, 0x1a);
 const CANDIDATE_RADIUS: f32 = 10.0;
 const CENTER_RADIUS: f32 = 7.0;
 
@@ -69,7 +74,7 @@ impl eframe::App for App {
         let outcome = self.scene.can_run().then(|| self.scene.run());
         let mut hover = None;
         egui::Panel::right("results")
-            .default_size(320.0)
+            .default_size(380.0)
             .show(ui, |ui| {
                 factions_editor(ui, &mut self.scene);
                 ui.separator();
@@ -77,6 +82,15 @@ impl eframe::App for App {
                     Some(outcome) => {
                         results(ui, outcome);
                         ui.separator();
+                        // The counts first, at the bottom, so the ballot table
+                        // can take whatever height is left.
+                        if !outcome.rounds.is_empty() {
+                            egui::Panel::bottom("counts")
+                                .resizable(false)
+                                .show(ui, |ui| {
+                                    rounds_table(ui, outcome, self.scene.method, self.hover);
+                                });
+                        }
                         hover = ballot_table(ui, outcome, self.scene.method, self.hover);
                     }
                     None => {
@@ -148,6 +162,7 @@ fn results(ui: &mut egui::Ui, outcome: &Outcome) {
         ui.heading(chip(outcome.winner()));
     });
     match &outcome.totals {
+        _ if !outcome.rounds.is_empty() => {}
         Some(totals) => {
             let top = totals.iter().max();
             if totals.iter().filter(|&t| Some(t) == top).count() > 1 {
@@ -176,6 +191,9 @@ fn ballot_caption(method: MethodChoice) -> &'static str {
         MethodChoice::Range => "Each voter scores their favorite 5 and their least favorite 0.",
         MethodChoice::Borda => "Points for each voter's ranking: last place 1, then 2, and so on.",
         MethodChoice::Multivote => "Each voter spreads 3 votes over the candidates they like most.",
+        MethodChoice::InstantRunoff | MethodChoice::BtrIrv => {
+            "Each voter ranks the candidates, favorite first."
+        }
     }
 }
 
@@ -301,15 +319,117 @@ fn ballot_table(
     row_hover
 }
 
+/// An elimination count, a row per round: each candidate's votes, blank once
+/// out, and who goes out. The candidate the hovered voter's ballot counts for
+/// is outlined in every round.
+fn rounds_table(ui: &mut egui::Ui, outcome: &Outcome, method: MethodChoice, hover: Option<Hover>) {
+    let caption = match method {
+        MethodChoice::BtrIrv => {
+            "Each ballot counts for its favorite still standing. Of the bottom two, \
+             the one who loses head-to-head goes out: X > Y means X beats Y."
+        }
+        _ => "Each ballot counts for its favorite still standing. The last goes out.",
+    };
+    let ncand = outcome.standings.len();
+    egui::CollapsingHeader::new(RichText::new("Rounds").heading())
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.label(caption);
+            TableBuilder::new(ui)
+                .id_salt("rounds")
+                .vscroll(false)
+                .column(Column::exact(LABEL_WIDTH))
+                .columns(Column::exact(CANDIDATE_WIDTH), ncand)
+                .column(Column::remainder())
+                .header(ROW_HEIGHT, |mut header| {
+                    header.col(|ui| {
+                        ui.strong("Round");
+                    });
+                    for ifac in 0..ncand {
+                        header.col(|ui| {
+                            ui.centered_and_justified(|ui| ui.label(chip(ifac)));
+                        });
+                    }
+                    header.col(|_| {});
+                })
+                .body(|mut body| {
+                    for (iround, round) in outcome.rounds.iter().enumerate() {
+                        body.row(ROW_HEIGHT, |mut row| {
+                            row.col(|ui| {
+                                ui.label(format!("{}", iround + 1));
+                            });
+                            let counted = hover.map(|h| round.vote_of[h.voter]);
+                            for (ifac, tally) in round.tallies.iter().enumerate() {
+                                row.col(|ui| {
+                                    round_cell(ui, outcome, round, ifac, *tally, counted);
+                                });
+                            }
+                            row.col(|ui| {
+                                ui.horizontal(|ui| match (round.eliminated, round.bottom_two) {
+                                    (Some(out), Some((kept, _))) => {
+                                        ui.label(chip(kept));
+                                        ui.label(">");
+                                        ui.label(chip(out));
+                                    }
+                                    (Some(out), None) => {
+                                        ui.label(chip(out));
+                                        ui.label("out");
+                                    }
+                                    (None, _) => {
+                                        ui.label(chip(outcome.winner()));
+                                        ui.label("wins");
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+        });
+}
+
+/// One candidate's votes in a round: blank once out, marked when they go out
+/// or win, and outlined when they hold the hovered voter's ballot.
+fn round_cell(
+    ui: &mut egui::Ui,
+    outcome: &Outcome,
+    round: &Round,
+    ifac: usize,
+    tally: Option<i32>,
+    counted: Option<usize>,
+) {
+    let Some(votes) = tally else {
+        return;
+    };
+    let mut text = RichText::new(votes.to_string());
+    if round.eliminated == Some(ifac) {
+        text = text.color(Color32::WHITE).background_color(ELIMINATED);
+    } else if round.eliminated.is_none() && ifac == outcome.winner() {
+        text = text
+            .strong()
+            .color(Color32::BLACK)
+            .background_color(Color32::GOLD);
+    }
+    if counted == Some(ifac) {
+        let stroke = Stroke::new(1.5, ui.visuals().strong_text_color());
+        ui.painter().rect_stroke(
+            ui.max_rect().shrink(1.0),
+            3.0,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.centered_and_justified(|ui| ui.label(text));
+}
+
 /// The ballot table's columns: voter, faction, then a column per candidate,
 /// or one for a preference order. The totals footer shares them, so its
 /// numbers sit under their candidates.
 fn ballot_columns(table: TableBuilder<'_>, ncand: usize, by_candidate: bool) -> TableBuilder<'_> {
     let table = table
-        .column(Column::exact(44.0))
-        .column(Column::exact(52.0));
+        .column(Column::exact(LABEL_WIDTH))
+        .column(Column::exact(LABEL_WIDTH));
     if by_candidate {
-        table.columns(Column::exact(34.0), ncand)
+        table.columns(Column::exact(CANDIDATE_WIDTH), ncand)
     } else {
         table.column(Column::remainder())
     }

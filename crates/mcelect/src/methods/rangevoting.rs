@@ -130,15 +130,15 @@ impl MethodSim for RangeVotingSim {
         let scores = by_voter(sim.nvtr, sim.ncand, |ivtr, ballot| {
             self.params.fill_ballot(&sim.scores.row(ivtr), poll, ballot);
         });
+        // Approval's scores are 0 or 1: marks, not numbers.
+        let ballots = if self.params.nranks == 2 {
+            Ballots::Marks(scores)
+        } else {
+            Ballots::Scores(scores)
+        };
         Explanation {
-            standings,
-            // Approval's scores are 0 or 1: marks, not numbers.
-            ballots: if self.params.nranks == 2 {
-                Ballots::Marks(scores)
-            } else {
-                Ballots::Scores(scores)
-            },
             totals: Some(self.tallies.clone()),
+            ..Explanation::new(standings, ballots)
         }
     }
 

@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use log::debug;
-use ndarray::Axis;
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
-use super::MethodSim;
+use super::explain::elimination_rounds;
 use super::results::{ElectResult, Standings};
-use super::tallies::{Tallies, standings_after_elimination};
+use super::tallies::{Tallies, favorites_remaining, standings_after_elimination};
+use super::{Ballots, Explanation, MethodSim};
 use crate::sim::Sim;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Default)]
@@ -62,13 +62,8 @@ impl MethodSim for IRVSim {
             debug!("IRV round: eliminated = {:?}", self.eliminated);
             // Tally up the votes -- each voter's favorite non-eliminated candidate gets a tally.
             self.tallies.fill(0);
-            for cand_fav_iter in sim.ranks.lanes(Axis(1)) {
-                for &icand in cand_fav_iter {
-                    if !self.eliminated[icand] {
-                        self.tallies[icand] += 1;
-                        break;
-                    }
-                }
+            for icand in favorites_remaining(sim, &self.eliminated) {
+                self.tallies[icand] += 1;
             }
             debug!("  tallies are: {:?}", self.tallies);
 
@@ -131,6 +126,14 @@ impl MethodSim for IRVSim {
         }
     }
 
+    fn explain(&mut self, sim: &Sim, poll: Option<&Standings>) -> Explanation {
+        let standings = self.elect(sim, poll).clone();
+        Explanation {
+            rounds: elimination_rounds(sim, &self.out_order),
+            ..Explanation::new(standings, Ballots::Ranked(sim.ranks.clone()))
+        }
+    }
+
     fn name(&self) -> String {
         format!("IRV, {}", "Honest")
     }
@@ -143,6 +146,7 @@ impl MethodSim for IRVSim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::methods::Round;
     use crate::sim::Sim;
 
     #[test]
@@ -202,5 +206,42 @@ mod tests {
         let standings = method.elect(&sim, None);
         let order: Vec<usize> = standings.order().iter().map(|r| r.cand).collect();
         assert_eq!(order, [0, 1, 2]);
+    }
+
+    #[test]
+    fn explain_recounts_every_round() {
+        let mut sim = Sim::new(4, 5);
+        // As in `test_irv_honest`.
+        sim.scores = ndarray::array![
+            [4., 3., 2., 1.], // 0 > 1 > 2 > 3
+            [1., 4., 2., 3.], // 1 > 3 > 2 > 0
+            [3., 4., 2., 1.], // 1 > 0 > 2 > 3
+            [3., 2., 1., 4.], // 3 > 0 > 1 > 2
+            [4., 2., 3., 1.], // 0 > 2 > 1 > 3
+        ];
+        sim.rank_candidates();
+        let rounds = InstantRunoff::default()
+            .new_sim(&sim)
+            .explain(&sim, None)
+            .rounds;
+        let round = |tallies: [Option<i32>; 4], vote_of: [usize; 5], eliminated| Round {
+            tallies: tallies.to_vec(),
+            vote_of: vote_of.to_vec(),
+            bottom_two: None,
+            eliminated,
+        };
+        assert_eq!(
+            rounds,
+            [
+                round(
+                    [Some(2), Some(2), Some(0), Some(1)],
+                    [0, 1, 1, 3, 0],
+                    Some(2)
+                ),
+                round([Some(2), Some(2), None, Some(1)], [0, 1, 1, 3, 0], Some(3)),
+                // Voter 3's ballot moves to 0, who then has a majority.
+                round([Some(3), Some(2), None, None], [0, 1, 1, 0, 0], None),
+            ]
+        );
     }
 }
