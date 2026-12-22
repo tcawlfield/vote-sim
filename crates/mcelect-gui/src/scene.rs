@@ -192,13 +192,36 @@ impl Scene {
         self.factions.iter().any(|f| f.popularity > 0.0)
     }
 
-    /// Hold the election. Panics unless [`Self::can_run`].
-    pub fn run(&self) -> Outcome {
-        let ncand = self.factions.len();
-        let mut sim = Sim::new(ncand, self.nvtr);
+    /// The utilities and rankings of this scene's voters, and the
+    /// consideration that drew them. Panics unless [`Self::can_run`].
+    fn draw_voters(&self) -> (Sim, ConsiderationSimKind) {
+        let mut sim = Sim::new(self.factions.len(), self.nvtr);
         let mut axes = [Consideration::Electorate(self.electorate()).new_sim(&sim)];
         sim.election(&mut axes, &mut StdRng::seed_from_u64(self.seed));
-        let ConsiderationSimKind::Electorate(esim) = &axes[0] else {
+        let [axis] = axes;
+        (sim, axis)
+    }
+
+    /// Just the winner, by faction: what a Yee map needs, without the rest
+    /// of [`Self::run`]'s report. Panics unless [`Self::can_run`].
+    pub fn winner(&self) -> usize {
+        let (sim, axis) = self.draw_voters();
+        let ConsiderationSimKind::Electorate(esim) = &axis else {
+            unreachable!("built from an Electorate")
+        };
+        let winner = self
+            .method
+            .method()
+            .new_sim(&sim)
+            .elect(&sim, None)
+            .winner();
+        esim.candidate_factions()[winner.cand]
+    }
+
+    /// Hold the election. Panics unless [`Self::can_run`].
+    pub fn run(&self) -> Outcome {
+        let (sim, axis) = self.draw_voters();
+        let ConsiderationSimKind::Electorate(esim) = &axis else {
             unreachable!("built from an Electorate")
         };
         let faction_of = esim.candidate_factions();

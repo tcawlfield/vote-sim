@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–4 done.
+Status: in progress. Steps 1–5 done.
 
 ## Goals
 
@@ -119,16 +119,25 @@ per method, and the "behind the scenes" view.
      down) as solid arcs on one side, skipped ones dotted on the other.
    - [ ] Later: Range and STAR report each voter's score thresholds, drawn as
      circles around the hovered voter.
-5. [ ] Yee regions for a selected faction or candidate.
+5. [x] Yee regions for a selected faction or candidate (`yee.rs`): the
+   "Yee map" menu picks a faction's voter center or a candidate, and each
+   point of a 129 × 129 lattice is colored by who would win if it moved
+   there, the seed and everything else staying put. Coarse to fine: a 9 × 9
+   pass, then at each finer spacing only points whose coarser corners
+   disagree get an election (an island inside one coarse cell can be
+   missed). That's about 1,000 elections instead of 16,641, some 4 ms
+   natively at 30 voters, so no web worker: `YeeMap::refine` runs for up to
+   12 ms a frame and resumes in the next. While anything is dragged the map
+   is hidden; on release it's recomputed if the scene changed. Drawn as a
+   texture behind the dots.
 6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
    other considerations.
 
 ## Open questions
 
-- **Yee diagram cost.** A 200×200 grid is 40,000 elections per method per
-  drag. Plan: coarse-to-fine (refine only cells whose neighbors differ), in a
-  web worker. WASM threads need COOP/COEP headers, which GitHub Pages can't
-  set, so assume one worker.
+- **Yee diagram cost** (settled in step 5): coarse to fine over a few
+  frames is fast enough; a web worker isn't needed. WASM threads would need
+  COOP/COEP headers, which GitHub Pages can't set.
 - **Ties** are settled by `tie_rng`, seeded from the column name, so redraws
   are stable; tie regions may look speckled. Explain in a tooltip?
 - **Strategic methods** need a poll: run the honest pre-poll on the same

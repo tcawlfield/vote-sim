@@ -3,14 +3,19 @@
 
 //! The egui front end: controls on top, results and ballots on the right, the
 //! issue space in the middle. The election is re-run every frame; at 64 voters
-//! that's far cheaper than the drawing.
+//! that's far cheaper than the drawing. A Yee map takes thousands, so it's
+//! filled in over several frames, and only while nothing is being dragged.
 
-use eframe::egui::{self, Align, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Color32, ColorImage, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
+    TextureOptions, Vec2,
+};
 use egui_extras::{Column, TableBuilder};
 
 use mcelect::methods::{Ballots, Lock, Round};
 
 use crate::scene::{Faction, MAX_VOTERS, MethodChoice, Outcome, Scene};
+use crate::yee::{self, YeeMap, YeeTarget};
 
 /// One color and letter per candidate (and its faction).
 const COLORS: [Color32; 6] = [
@@ -45,6 +50,10 @@ const SILVER: Color32 = Color32::from_rgb(0xc0, 0xc0, 0xc0);
 const ELIMINATED: Color32 = Color32::from_rgb(0x8b, 0x1a, 0x1a);
 const CANDIDATE_RADIUS: f32 = 10.0;
 const CENTER_RADIUS: f32 = 7.0;
+/// How long each frame may spend filling in a Yee map.
+const YEE_BUDGET: web_time::Duration = web_time::Duration::from_millis(12);
+/// How strongly a Yee map colors the space behind the dots.
+const YEE_OPACITY: f32 = 0.3;
 
 /// A voter under the pointer, on the canvas or in the ballot table.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,6 +66,12 @@ struct Hover {
 pub struct App {
     scene: Scene,
     hover: Option<Hover>,
+    /// What the Yee map moves, if one is wanted.
+    yee_target: Option<YeeTarget>,
+    /// The latest map, possibly unfinished, and its picture.
+    yee: Option<(YeeMap, TextureHandle)>,
+    /// Something is being dragged: the map is out of date, or soon will be.
+    yee_hidden: bool,
 }
 
 impl App {
@@ -64,14 +79,97 @@ impl App {
         App {
             scene: Scene::default(),
             hover: None,
+            yee_target: None,
+            yee: None,
+            yee_hidden: false,
         }
     }
+
+    /// Start, continue or drop the Yee map. While anything is dragged the map
+    /// is hidden and left alone; once the drag ends it's redrawn from scratch,
+    /// unless the scene is still the one it maps (a click, not a drag).
+    fn update_yee(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.yee_target.filter(|_| self.scene.can_run()) else {
+            self.yee = None;
+            return;
+        };
+        let was_hidden = self.yee_hidden;
+        self.yee_hidden = ctx.dragged_id().is_some();
+        if self.yee_hidden {
+            return;
+        }
+        if was_hidden {
+            ctx.request_repaint(); // to show it again
+        }
+        if !self
+            .yee
+            .as_ref()
+            .is_some_and(|(map, _)| map.is_of(&self.scene, target))
+        {
+            let map = YeeMap::new(&self.scene, target);
+            let texture = ctx.load_texture("yee", yee_image(&map), TextureOptions::LINEAR);
+            self.yee = Some((map, texture));
+        }
+        let (map, texture) = self.yee.as_mut().expect("just made");
+        if map.is_done() {
+            return;
+        }
+        let start = web_time::Instant::now();
+        if map.refine(|| start.elapsed() < YEE_BUDGET) {
+            texture.set(yee_image(map), TextureOptions::LINEAR);
+        }
+        if !map.is_done() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// A Yee map as a picture, a pixel per lattice point: the winner's color,
+/// faded, or nothing where the map isn't filled in yet.
+fn yee_image(map: &YeeMap) -> ColorImage {
+    let mut image = ColorImage::filled([yee::SIDE, yee::SIDE], Color32::TRANSPARENT);
+    for row in 0..yee::SIDE {
+        for col in 0..yee::SIDE {
+            if let Some(winner) = map.winner_at(col, row) {
+                image[(col, row)] = COLORS[winner].gamma_multiply(YEE_OPACITY);
+            }
+        }
+    }
+    image
+}
+
+/// The choices for the Yee map, by name.
+fn yee_choices(nfac: usize) -> Vec<(Option<YeeTarget>, String)> {
+    let names = &NAMES[..nfac];
+    let voters = names
+        .iter()
+        .enumerate()
+        .map(|(ifac, name)| (Some(YeeTarget::Voters(ifac)), format!("{name}'s voters")));
+    let candidates = names.iter().enumerate().map(|(ifac, name)| {
+        (
+            Some(YeeTarget::Candidate(ifac)),
+            format!("Candidate {name}"),
+        )
+    });
+    std::iter::once((None, "Off".to_string()))
+        .chain(voters)
+        .chain(candidates)
+        .collect()
+}
+
+/// How far the Yee map has got, for showing beside its menu.
+fn yee_status(map: &YeeMap) -> String {
+    let state = if map.is_done() { "" } else { ", computing..." };
+    format!("{} elections{state}", map.elections())
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let before = self.scene.clone();
-        egui::Panel::top("controls").show(ui, |ui| controls(ui, &mut self.scene));
+        egui::Panel::top("controls").show(ui, |ui| {
+            let status = self.yee.as_ref().map(|(map, _)| yee_status(map));
+            controls(ui, &mut self.scene, &mut self.yee_target, status);
+        });
 
         let outcome = self.scene.can_run().then(|| self.scene.run());
         let mut hover = None;
@@ -115,9 +213,15 @@ impl eframe::App for App {
                 }
             });
         egui::CentralPanel::default().show(ui, |ui| {
-            let canvas_hover = issue_space(ui, &mut self.scene, outcome.as_ref(), hover);
+            let yee = (!self.yee_hidden)
+                .then_some(self.yee.as_ref())
+                .flatten()
+                .map(|(_, texture)| texture);
+            let canvas_hover = issue_space(ui, &mut self.scene, outcome.as_ref(), hover, yee);
             hover = hover.or(canvas_hover);
         });
+
+        self.update_yee(ui.ctx());
 
         // Drags and hovers show up in the next frame; ask for it.
         if self.scene != before || hover != self.hover {
@@ -127,7 +231,12 @@ impl eframe::App for App {
     }
 }
 
-fn controls(ui: &mut egui::Ui, scene: &mut Scene) {
+fn controls(
+    ui: &mut egui::Ui,
+    scene: &mut Scene,
+    yee_target: &mut Option<YeeTarget>,
+    yee_status: Option<String>,
+) {
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_label("Method")
             .selected_text(scene.method.label())
@@ -156,6 +265,28 @@ fn controls(ui: &mut egui::Ui, scene: &mut Scene) {
         ui.checkbox(&mut scene.symmetric_voters, "symmetric");
         if ui.button("New voters").clicked() {
             scene.seed += 1;
+        }
+        ui.separator();
+
+        let choices = yee_choices(scene.factions.len());
+        if !choices.iter().any(|(choice, _)| choice == yee_target) {
+            *yee_target = None; // its faction is gone
+        }
+        let selected = choices.iter().find(|(choice, _)| choice == yee_target);
+        egui::ComboBox::from_label("Yee map")
+            .selected_text(selected.map_or("Off", |(_, name)| name.as_str()))
+            .show_ui(ui, |ui| {
+                for (choice, name) in &choices {
+                    ui.selectable_value(yee_target, *choice, name);
+                }
+            })
+            .response
+            .on_hover_text(
+                "Color the space by who would win if this moved there, \
+                 everything else staying put.",
+            );
+        if let Some(status) = yee_status {
+            ui.weak(status);
         }
     });
 }
@@ -658,12 +789,22 @@ fn issue_space(
     scene: &mut Scene,
     outcome: Option<&Outcome>,
     hover: Option<Hover>,
+    yee: Option<&TextureHandle>,
 ) -> Option<Hover> {
     let side = ui.available_size().min_elem();
     let (response, painter) = ui.allocate_painter(Vec2::splat(side), Sense::hover());
     let painter = painter.with_clip_rect(response.rect);
     let view = View::new(response.rect);
     painter.rect_filled(response.rect, 4.0, ui.visuals().extreme_bg_color);
+    if let Some(texture) = yee {
+        // Each pixel is centered on its lattice point, so the picture reaches
+        // half a pixel past the square.
+        let half_pixel = 1.0 / (yee::SIDE - 1) as f64;
+        let (lo, hi) = (-1.0 - half_pixel, 1.0 + half_pixel);
+        let rect = Rect::from_two_pos(view.to_screen([lo, hi]), view.to_screen([hi, lo]));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(texture.id(), rect, uv, Color32::WHITE);
+    }
     let axis = Stroke::new(1.0, ui.visuals().weak_text_color());
     painter.line_segment(
         [view.to_screen([-1.0, 0.0]), view.to_screen([1.0, 0.0])],
