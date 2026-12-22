@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1 and 2 done.
+Status: in progress. Steps 1–3 done.
 
 ## Goals
 
@@ -64,8 +64,16 @@ per method, and the "behind the scenes" view.
    `voter_positions`, `voter_factions`, `candidate_positions` and
    `candidate_factions`. New option `symmetric_voters` draws voters in
    mirrored pairs, so each faction's voters average exactly to its center.
-3. [ ] Bare eframe app: draggable candidates and voters, Plurality and
-   Approval, ballot table with hover-to-highlight, winner.
+3. [x] Bare eframe app, `crates/mcelect-gui`: draggable candidates and voter
+   centers, Plurality and Approval, per-faction popularity, a ballot table
+   with hover-to-highlight both ways, the winner and scores. The table shows
+   each voter's preference order (`Sim::ranks`); method-specific ballots
+   (which candidates a voter approves) wait for step 4, so the GUI never
+   re-implements a method. Web build via trunk (`index.html`). Renders with
+   glow, not eframe's default wgpu: on the web wgpu needs WebGL2, which
+   Chrome on Linux often withholds, while glow falls back to WebGL1. Release
+   `.wasm` 4.4 MB, 1.8 MB gzipped, before any size tuning. Without WebGL the
+   page says why instead of staying blank.
 4. [ ] `Explain` trait: an optional per-method trace, kept off the election
    path. A few display kinds should cover every method:
    - tallies (Plurality, Approval, Range, Borda)

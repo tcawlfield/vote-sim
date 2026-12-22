@@ -1,0 +1,273 @@
+// © Copyright 2026 Topher Cawlfield
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the GUI shows, kept apart from how it draws it.
+//!
+//! A [`Scene`] is a 2-D [`Electorate`] with one faction per candidate: each
+//! [`Faction`] pairs a candidate with the cloud of voters around a center of its
+//! own. [`Scene::run`] holds one election on it and reports the result as an
+//! [`Outcome`], indexed by faction throughout. Candidates are dealt to factions
+//! from a random start, so the mapping back from mcelect's candidate indices
+//! happens here, once.
+
+use mcelect::considerations::{
+    Consideration, ConsiderationSimKind, DistanceFunction, Electorate, PositionDistribution,
+};
+use mcelect::methods::Method;
+use mcelect::sim::Sim;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+
+/// The most voters a scene can have: enough to see a distribution, few enough
+/// to read every ballot.
+pub const MAX_VOTERS: usize = 64;
+
+/// One candidate and the cloud of voters around a center of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Faction {
+    /// The candidate's position in issue space.
+    pub candidate: [f64; 2],
+    /// The center of this faction's voters.
+    pub voter_center: [f64; 2],
+    /// Relative share of the voters; 0 leaves the candidate without a faction.
+    pub popularity: f64,
+}
+
+/// The voting methods the GUI offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodChoice {
+    Plurality,
+    Approval,
+}
+
+impl MethodChoice {
+    pub const ALL: [MethodChoice; 2] = [MethodChoice::Plurality, MethodChoice::Approval];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MethodChoice::Plurality => "Plurality",
+            MethodChoice::Approval => "Approval",
+        }
+    }
+
+    /// The honest mcelect method, written as it would be in a config.
+    fn method(self) -> Method {
+        let json = match self {
+            MethodChoice::Plurality => r#"{"Plurality": {"strat": "Honest"}}"#,
+            MethodChoice::Approval => r#"{"Range": {"strat": "Honest", "nranks": 2}}"#,
+        };
+        serde_json::from_str(json).expect("a valid method")
+    }
+}
+
+/// Everything the user can change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    pub factions: Vec<Faction>,
+    pub nvtr: usize,
+    /// Standard deviation of every faction's voters around its center.
+    pub voter_spread: f64,
+    pub symmetric_voters: bool,
+    /// Fixes the voters' draws, so dragging a center moves its voters rigidly.
+    pub seed: u64,
+    pub method: MethodChoice,
+}
+
+/// One election's result, every candidate given by its faction index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub voter_positions: Vec<[f64; 2]>,
+    pub voter_factions: Vec<usize>,
+    /// Each voter's honest preference order, best first.
+    pub rankings: Vec<Vec<usize>>,
+    /// Every candidate with the method's score for it, winner first.
+    pub standings: Vec<(usize, f64)>,
+}
+
+impl Outcome {
+    pub fn winner(&self) -> usize {
+        self.standings[0].0
+    }
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        let faction = |candidate: [f64; 2], voter_center: [f64; 2]| Faction {
+            candidate,
+            voter_center,
+            popularity: 1.0,
+        };
+        Scene {
+            factions: vec![
+                faction([-0.5, 0.2], [-0.4, 0.3]),
+                faction([0.1, -0.1], [0.0, -0.2]),
+                faction([0.6, 0.4], [0.5, 0.3]),
+            ],
+            nvtr: 30,
+            voter_spread: 0.25,
+            symmetric_voters: true,
+            seed: 1,
+            method: MethodChoice::Plurality,
+        }
+    }
+}
+
+impl Scene {
+    /// The scene as an mcelect consideration. Candidates sit exactly on their
+    /// positions (`candidate_spread` 0) and carry no in-group bonus.
+    pub fn electorate(&self) -> Electorate {
+        let factions = self
+            .factions
+            .iter()
+            .map(|f| mcelect::considerations::Faction {
+                popularity: f.popularity,
+                voter_center: f.voter_center.to_vec(),
+                candidate_center: Some(f.candidate.to_vec()),
+                voter_spread: self.voter_spread,
+                candidate_spread: Some(0.0),
+                in_group_likability_ceiling: 0.0,
+            })
+            .collect();
+        Electorate {
+            dimensions: 2,
+            distance_function: DistanceFunction::NegativeEuclidean,
+            candidate_distribution: PositionDistribution::Gaussian,
+            symmetric_voters: self.symmetric_voters,
+            factions,
+        }
+    }
+
+    /// Whether there are voters to hold an election with: some faction needs a
+    /// positive popularity.
+    pub fn can_run(&self) -> bool {
+        self.factions.iter().any(|f| f.popularity > 0.0)
+    }
+
+    /// Hold the election. Panics unless [`Self::can_run`].
+    pub fn run(&self) -> Outcome {
+        let ncand = self.factions.len();
+        let mut sim = Sim::new(ncand, self.nvtr);
+        let mut axes = [Consideration::Electorate(self.electorate()).new_sim(&sim)];
+        sim.election(&mut axes, &mut StdRng::seed_from_u64(self.seed));
+        let ConsiderationSimKind::Electorate(esim) = &axes[0] else {
+            unreachable!("built from an Electorate")
+        };
+        let faction_of = esim.candidate_factions();
+
+        let voter_positions = esim
+            .voter_positions()
+            .rows()
+            .into_iter()
+            .map(|row| [row[0], row[1]])
+            .collect();
+        let rankings = sim
+            .ranks
+            .rows()
+            .into_iter()
+            .map(|ranking| ranking.iter().map(|&icand| faction_of[icand]).collect())
+            .collect();
+        let mut method = self.method.method().new_sim(&sim);
+        let standings = method
+            .elect(&sim, None)
+            .order()
+            .iter()
+            .map(|r| (faction_of[r.cand], r.score))
+            .collect();
+
+        Outcome {
+            voter_positions,
+            voter_factions: esim.voter_factions().to_vec(),
+            rankings,
+            standings,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_voter_ranks_every_candidate() {
+        let scene = Scene::default();
+        let outcome = scene.run();
+        assert_eq!(outcome.voter_positions.len(), scene.nvtr);
+        assert_eq!(outcome.voter_factions.len(), scene.nvtr);
+        for ranking in &outcome.rankings {
+            let mut sorted = ranking.clone();
+            sorted.sort();
+            assert_eq!(sorted, [0, 1, 2]);
+        }
+        let mut standing = outcome.standings.iter().map(|s| s.0).collect::<Vec<_>>();
+        standing.sort();
+        assert_eq!(standing, [0, 1, 2]);
+    }
+
+    /// Whatever order the candidates were dealt in, results come back by
+    /// faction: voters sitting on faction 2's candidate elect faction 2.
+    #[test]
+    fn results_are_indexed_by_faction() {
+        for method in MethodChoice::ALL {
+            for seed in 0..12 {
+                let mut scene = Scene {
+                    seed,
+                    method,
+                    voter_spread: 0.0,
+                    ..Scene::default()
+                };
+                let target = scene.factions[2].candidate;
+                for f in &mut scene.factions {
+                    f.voter_center = target;
+                }
+                let outcome = scene.run();
+                assert_eq!(outcome.winner(), 2, "{method:?}, seed {seed}");
+                assert!(outcome.rankings.iter().all(|r| r[0] == 2));
+            }
+        }
+    }
+
+    #[test]
+    fn a_faction_with_no_popularity_has_no_voters() {
+        let mut scene = Scene::default();
+        scene.factions[1].popularity = 0.0;
+        let outcome = scene.run();
+        assert!(!outcome.voter_factions.contains(&1));
+    }
+
+    #[test]
+    fn the_same_scene_gives_the_same_outcome() {
+        let scene = Scene::default();
+        assert_eq!(scene.run(), scene.run());
+    }
+
+    /// A classic center squeeze: the middle candidate is everyone's second
+    /// choice, so Plurality loses it, but Approval elects it.
+    #[test]
+    fn approval_rescues_a_squeezed_center() {
+        let mut scene = Scene {
+            voter_spread: 0.0,
+            symmetric_voters: false,
+            ..Scene::default()
+        };
+        let line = [[-0.6, 0.0], [0.0, 0.0], [0.6, 0.0]];
+        let voters = [[-0.5, 0.0], [0.05, 0.0], [0.5, 0.0]];
+        let shares = [0.4, 0.2, 0.4];
+        for (f, ((&c, &v), &p)) in scene
+            .factions
+            .iter_mut()
+            .zip(line.iter().zip(&voters).zip(&shares))
+        {
+            *f = Faction {
+                candidate: c,
+                voter_center: v,
+                popularity: p,
+            };
+        }
+        scene.nvtr = 50;
+        let plurality = scene.run();
+        assert_ne!(plurality.winner(), 1, "{:?}", plurality.standings);
+        scene.method = MethodChoice::Approval;
+        let approval = scene.run();
+        assert_eq!(approval.winner(), 1, "{:?}", approval.standings);
+    }
+}

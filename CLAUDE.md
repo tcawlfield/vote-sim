@@ -13,6 +13,9 @@ for concepts (considerations, utilities, VSE) and NOTES.md for naming and the to
 - `crates/mcelect-cli` — thin clap wrapper; reads a TOML/YAML config, writes Parquet.
 - `crates/mcelect-py` — PyO3/maturin bindings (`mcelect.simulate`, `load_config`) plus
   pydantic config models in `python/mcelect/config.py`.
+- `crates/mcelect-gui` — eframe/egui app for a single election on a 2-D `Electorate`,
+  native or in the browser (WASM). `scene.rs` holds the model and its tests (no egui);
+  `app.rs` draws it. See `design_docs/educational-gui.md`.
 - `configs/` — example configs. The Python tests round-trip every one of them, so a new or
   changed config must stay valid.
 - `results/`, `study/` — analysis notebooks; not part of the build.
@@ -47,6 +50,13 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features   # CI also checks
 # The library without `batch`, as the browser build uses it (CI job `wasm`)
 cargo clippy -p mcelect --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
 cargo test -p mcelect --no-default-features
+
+# GUI (not in default-members). Web build: `trunk serve` or `trunk build --release` from
+# crates/mcelect-gui (needs `cargo install trunk` and a wasm-bindgen-cli matching Cargo.lock)
+cargo run -p mcelect-gui
+cargo clippy -p mcelect-gui --all-targets -- -D warnings
+cargo clippy -p mcelect-gui --target wasm32-unknown-unknown -- -D warnings
+cargo test -p mcelect-gui
 
 # Python bindings (not in default-members; always use -p or maturin)
 cargo clippy -p mcelect-py --all-targets --features pyo3/extension-module -- -D warnings
