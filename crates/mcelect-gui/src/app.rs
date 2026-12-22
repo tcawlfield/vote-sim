@@ -2,17 +2,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The egui front end: controls on top, results and ballots on the right, the
-//! issue space in the middle. The election is re-run every frame; at 64 voters
-//! that's far cheaper than the drawing.
+//! issue space in the middle. The election is re-run every frame; even at 200
+//! voters that's far cheaper than the drawing. A Yee map takes thousands, so
+//! it may be filled in over several frames.
+//!
+//! Candidates are colored letters and voter factions gray symbols, so as not to
+//! suggest that a faction's voters favor any one candidate.
 
-use eframe::egui::{self, Align, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, Atoms, Color32, ColorImage, IntoAtoms, Pos2, Rect, RichText, Sense, Stroke,
+    TextureHandle, TextureOptions, Vec2,
+};
 use egui_extras::{Column, TableBuilder};
 
 use mcelect::methods::{Ballots, Lock, Round};
 
 use crate::scene::{Faction, MAX_VOTERS, MethodChoice, Outcome, Scene};
+use crate::symbols;
+use crate::yee::{self, YeeMap, YeeTarget};
 
-/// One color and letter per candidate (and its faction).
+/// One color and letter per candidate.
 const COLORS: [Color32; 6] = [
     Color32::from_rgb(0x1f, 0x77, 0xb4),
     Color32::from_rgb(0xd6, 0x27, 0x28),
@@ -24,7 +33,7 @@ const COLORS: [Color32; 6] = [
 const NAMES: [&str; 6] = ["A", "B", "C", "D", "E", "F"];
 const MAX_CANDIDATES: usize = COLORS.len();
 
-/// Where a new candidate (and its voters) goes when one is added.
+/// Where a new candidate (and its faction's center) goes when one is added.
 const NEW_FACTION_SPOTS: [[f64; 2]; MAX_CANDIDATES] = [
     [-0.5, 0.2],
     [0.1, -0.1],
@@ -44,7 +53,11 @@ const SILVER: Color32 = Color32::from_rgb(0xc0, 0xc0, 0xc0);
 /// head-to-head result.
 const ELIMINATED: Color32 = Color32::from_rgb(0x8b, 0x1a, 0x1a);
 const CANDIDATE_RADIUS: f32 = 10.0;
-const CENTER_RADIUS: f32 = 7.0;
+const CENTER_RADIUS: f32 = 9.0;
+/// How long each frame may spend filling in a Yee map.
+const YEE_BUDGET: web_time::Duration = web_time::Duration::from_millis(12);
+/// How strongly a Yee map colors the space behind the dots.
+const YEE_OPACITY: f32 = 0.3;
 
 /// A voter under the pointer, on the canvas or in the ballot table.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,6 +70,10 @@ struct Hover {
 pub struct App {
     scene: Scene,
     hover: Option<Hover>,
+    /// What the Yee map moves, if one is wanted.
+    yee_target: Option<YeeTarget>,
+    /// The latest map, possibly unfinished, and its picture.
+    yee: Option<(YeeMap, TextureHandle)>,
 }
 
 impl App {
@@ -64,14 +81,77 @@ impl App {
         App {
             scene: Scene::default(),
             hover: None,
+            yee_target: None,
+            yee: None,
         }
     }
+
+    /// Start, continue or drop the Yee map. It's redrawn from scratch
+    /// whenever the scene changes, even in the middle of a drag. The old
+    /// picture stays until the new map covers the space, so a drag that
+    /// interrupts it every frame doesn't make it flicker.
+    fn update_yee(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.yee_target.filter(|_| self.scene.can_run()) else {
+            self.yee = None;
+            return;
+        };
+        let (map, texture) = self.yee.get_or_insert_with(|| {
+            let map = YeeMap::new(&self.scene, target);
+            let texture = ctx.load_texture("yee", yee_image(&map), TextureOptions::LINEAR);
+            (map, texture)
+        });
+        if !map.is_of(&self.scene, target) {
+            *map = YeeMap::new(&self.scene, target);
+        }
+        if map.is_done() {
+            return;
+        }
+        let start = web_time::Instant::now();
+        map.refine(|| start.elapsed() < YEE_BUDGET);
+        if map.is_covered() {
+            texture.set(yee_image(map), TextureOptions::LINEAR);
+        }
+        // To show what's new, and to go on if there's more to do.
+        ctx.request_repaint();
+    }
+}
+
+/// A Yee map as a picture, a pixel per lattice point: the winner's color,
+/// faded, or nothing where the map isn't filled in yet.
+fn yee_image(map: &YeeMap) -> ColorImage {
+    let mut image = ColorImage::filled([yee::SIDE, yee::SIDE], Color32::TRANSPARENT);
+    for row in 0..yee::SIDE {
+        for col in 0..yee::SIDE {
+            if let Some(winner) = map.winner_at(col, row) {
+                image[(col, row)] = COLORS[winner].gamma_multiply(YEE_OPACITY);
+            }
+        }
+    }
+    image
+}
+
+/// A Yee map choice as its menu shows it.
+fn yee_label(target: Option<YeeTarget>) -> Atoms<'static> {
+    match target {
+        None => "Off".into_atoms(),
+        Some(YeeTarget::Voters(ifac)) => (symbols::atom(ifac), "voters").into_atoms(),
+        Some(YeeTarget::Candidate(ifac)) => format!("Candidate {}", NAMES[ifac]).into_atoms(),
+    }
+}
+
+/// How far the Yee map has got, for showing beside its menu.
+fn yee_status(map: &YeeMap) -> String {
+    let state = if map.is_done() { "" } else { ", computing..." };
+    format!("{} elections{state}", map.elections())
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let before = self.scene.clone();
-        egui::Panel::top("controls").show(ui, |ui| controls(ui, &mut self.scene));
+        egui::Panel::top("controls").show(ui, |ui| {
+            let status = self.yee.as_ref().map(|(map, _)| yee_status(map));
+            controls(ui, &mut self.scene, &mut self.yee_target, status);
+        });
 
         let outcome = self.scene.can_run().then(|| self.scene.run());
         let mut hover = None;
@@ -115,9 +195,13 @@ impl eframe::App for App {
                 }
             });
         egui::CentralPanel::default().show(ui, |ui| {
-            let canvas_hover = issue_space(ui, &mut self.scene, outcome.as_ref(), hover);
+            let texture = self.yee.as_ref().map(|(_, texture)| texture);
+            let yee = self.yee_target.zip(texture);
+            let canvas_hover = issue_space(ui, &mut self.scene, outcome.as_ref(), hover, yee);
             hover = hover.or(canvas_hover);
         });
+
+        self.update_yee(ui.ctx());
 
         // Drags and hovers show up in the next frame; ask for it.
         if self.scene != before || hover != self.hover {
@@ -127,7 +211,12 @@ impl eframe::App for App {
     }
 }
 
-fn controls(ui: &mut egui::Ui, scene: &mut Scene) {
+fn controls(
+    ui: &mut egui::Ui,
+    scene: &mut Scene,
+    yee_target: &mut Option<YeeTarget>,
+    yee_status: Option<String>,
+) {
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_label("Method")
             .selected_text(scene.method.label())
@@ -146,26 +235,49 @@ fn controls(ui: &mut egui::Ui, scene: &mut Scene) {
             scene.factions.push(Faction {
                 candidate: spot,
                 voter_center: spot,
-                popularity: 1.0,
+                popularity: 0.0,
             });
         }
         ui.separator();
 
-        ui.add(egui::Slider::new(&mut scene.nvtr, 2..=MAX_VOTERS).text("voters"));
+        ui.add(
+            egui::Slider::new(&mut scene.nvtr, 2..=MAX_VOTERS)
+                .logarithmic(true)
+                .text("voters"),
+        );
         ui.add(egui::Slider::new(&mut scene.voter_spread, 0.0..=0.8).text("spread"));
         ui.checkbox(&mut scene.symmetric_voters, "symmetric");
         if ui.button("New voters").clicked() {
             scene.seed += 1;
         }
+        ui.separator();
+
+        let choices = YeeTarget::choices(scene);
+        *yee_target = yee_target.filter(|target| choices.contains(target));
+        egui::ComboBox::from_label("Yee map")
+            .selected_text(yee_label(*yee_target))
+            .show_ui(ui, |ui| {
+                for choice in std::iter::once(None).chain(choices.into_iter().map(Some)) {
+                    ui.selectable_value(yee_target, choice, yee_label(choice));
+                }
+            })
+            .response
+            .on_hover_text(
+                "Color the space by who would win if this moved there, \
+                 everything else staying put.",
+            );
+        if let Some(status) = yee_status {
+            ui.weak(status);
+        }
     });
 }
 
 fn factions_editor(ui: &mut egui::Ui, scene: &mut Scene) {
-    ui.heading("Factions");
-    ui.label("Drag a candidate (filled) or its voters' center (ring).");
+    ui.heading("Voter factions");
+    ui.label("Drag a faction's center (a ringed symbol) or a candidate (a letter).");
     egui::Grid::new("factions").show(ui, |ui| {
         for (ifac, faction) in scene.factions.iter_mut().enumerate() {
-            ui.label(chip(ifac));
+            symbols::show(ui, ifac);
             ui.add(egui::Slider::new(&mut faction.popularity, 0.0..=3.0).text("popularity"));
             ui.end_row();
         }
@@ -280,7 +392,8 @@ fn ballot_table(
                     ui.label(format!("{}", ivtr + 1));
                 });
                 row.col(|ui| {
-                    ui.label(chip(outcome.voter_factions[ivtr]));
+                    let ifac = outcome.voter_factions[ivtr];
+                    ui.centered_and_justified(|ui| symbols::show(ui, ifac));
                 });
                 match &outcome.ballots {
                     Ballots::Ranked(ranks) => {
@@ -629,18 +742,15 @@ fn ballot_columns(table: TableBuilder<'_>, ncand: usize, by_candidate: bool) -> 
     }
 }
 
-/// A Marks ballot's cell: blank for no votes, a dot for Plurality's vote, a
-/// check for an approval, else the number of votes. The dot and check are
-/// drawn: egui's default fonts have neither.
+/// A Marks ballot's cell: blank for no votes, a check for Plurality's vote or
+/// an approval, else the number of votes. The check is drawn: egui's text font
+/// lacks it.
 fn mark(ui: &mut egui::Ui, method: MethodChoice, votes: i32) {
     let center = ui.max_rect().center();
     let stroke = Stroke::new(2.0, ui.visuals().strong_text_color());
     match (method, votes) {
         (_, 0) => {}
-        (MethodChoice::Plurality, _) => {
-            ui.painter().circle_filled(center, 4.0, stroke.color);
-        }
-        (MethodChoice::Approval, _) => {
+        (MethodChoice::Plurality | MethodChoice::Approval, _) => {
             let at = |x: f32, y: f32| center + Vec2::new(x, y);
             ui.painter()
                 .line(vec![at(-5.0, 0.0), at(-1.5, 4.0), at(5.0, -4.5)], stroke);
@@ -652,18 +762,29 @@ fn mark(ui: &mut egui::Ui, method: MethodChoice, votes: i32) {
 }
 
 /// Draw the issue space and handle dragging. `hover` is a voter hovered in the
-/// table; returns the voter hovered here, if any.
+/// table; returns the voter hovered here, if any. `yee` is a map to show
+/// behind it all, and what the map moves.
 fn issue_space(
     ui: &mut egui::Ui,
     scene: &mut Scene,
     outcome: Option<&Outcome>,
     hover: Option<Hover>,
+    yee: Option<(YeeTarget, &TextureHandle)>,
 ) -> Option<Hover> {
     let side = ui.available_size().min_elem();
     let (response, painter) = ui.allocate_painter(Vec2::splat(side), Sense::hover());
     let painter = painter.with_clip_rect(response.rect);
     let view = View::new(response.rect);
     painter.rect_filled(response.rect, 4.0, ui.visuals().extreme_bg_color);
+    if let Some((_, texture)) = yee {
+        // Each pixel is centered on its lattice point, so the picture reaches
+        // half a pixel past the square.
+        let half_pixel = 1.0 / (yee::SIDE - 1) as f64;
+        let (lo, hi) = (-1.0 - half_pixel, 1.0 + half_pixel);
+        let rect = Rect::from_two_pos(view.to_screen([lo, hi]), view.to_screen([hi, lo]));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(texture.id(), rect, uv, Color32::WHITE);
+    }
     let axis = Stroke::new(1.0, ui.visuals().weak_text_color());
     painter.line_segment(
         [view.to_screen([-1.0, 0.0]), view.to_screen([1.0, 0.0])],
@@ -676,7 +797,9 @@ fn issue_space(
 
     // Drag handles: voter centers first, so candidates sit on top of them.
     for (ifac, faction) in scene.factions.iter_mut().enumerate() {
-        drag_handle(ui, &view, ("center", ifac), &mut faction.voter_center);
+        if faction.popularity > 0.0 {
+            drag_handle(ui, &view, ("center", ifac), &mut faction.voter_center);
+        }
     }
     for (ifac, faction) in scene.factions.iter_mut().enumerate() {
         drag_handle(ui, &view, ("candidate", ifac), &mut faction.candidate);
@@ -692,8 +815,9 @@ fn issue_space(
         }
         let highlighted = hover.or(canvas_hover).map(|h| h.voter);
         for (ivtr, &pos) in outcome.voter_positions.iter().enumerate() {
-            let color = COLORS[outcome.voter_factions[ivtr]];
-            painter.circle_filled(view.to_screen(pos), VOTER_RADIUS, color.gamma_multiply(0.7));
+            let color = ui.visuals().text_color();
+            let ifac = outcome.voter_factions[ivtr];
+            symbols::paint(&painter, ifac, view.to_screen(pos), VOTER_RADIUS, color);
         }
         if let Some(ivtr) = highlighted {
             let pos = view.to_screen(outcome.voter_positions[ivtr]);
@@ -712,18 +836,26 @@ fn issue_space(
                 let target = view.to_screen(scene.factions[ifac].candidate);
                 painter.line_segment([pos, target], Stroke::new(1.5, COLORS[ifac]));
             }
+            let color = ui.visuals().strong_text_color();
             painter.circle(
                 pos,
-                VOTER_RADIUS + 2.0,
-                COLORS[outcome.voter_factions[ivtr]],
-                Stroke::new(2.0, ui.visuals().strong_text_color()),
+                VOTER_RADIUS + 5.0,
+                ui.visuals().extreme_bg_color,
+                Stroke::new(2.0, color),
             );
+            let ifac = outcome.voter_factions[ivtr];
+            symbols::paint(&painter, ifac, pos, VOTER_RADIUS + 0.5, color);
         }
     }
 
     for (ifac, faction) in scene.factions.iter().enumerate() {
-        let center = view.to_screen(faction.voter_center);
-        painter.circle_stroke(center, CENTER_RADIUS, Stroke::new(2.0, COLORS[ifac]));
+        if faction.popularity > 0.0 {
+            let center = view.to_screen(faction.voter_center);
+            let color = ui.visuals().strong_text_color();
+            let background = ui.visuals().extreme_bg_color;
+            painter.circle(center, CENTER_RADIUS, background, Stroke::new(2.0, color));
+            symbols::paint(&painter, ifac, center, 4.5, color);
+        }
     }
     for (ifac, faction) in scene.factions.iter().enumerate() {
         let pos = view.to_screen(faction.candidate);
@@ -739,7 +871,27 @@ fn issue_space(
             Color32::WHITE,
         );
     }
+    if let Some((target, _)) = yee {
+        let (pos, radius) = match target {
+            YeeTarget::Voters(ifac) => (scene.factions[ifac].voter_center, CENTER_RADIUS),
+            // Clear of the winner's ring.
+            YeeTarget::Candidate(ifac) => (scene.factions[ifac].candidate, CANDIDATE_RADIUS + 5.0),
+        };
+        let color = ui.visuals().strong_text_color();
+        move_arrows(&painter, view.to_screen(pos), radius + 4.0, color);
+    }
     canvas_hover
+}
+
+/// Arrowheads pointing up, down, left and right from a circle around `center`:
+/// the Yee map is about moving what's there.
+fn move_arrows(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    for out in [Vec2::UP, Vec2::DOWN, Vec2::LEFT, Vec2::RIGHT] {
+        let base = center + radius * out;
+        let side = 5.0 * out.rot90();
+        let corners = vec![base + side, base + 7.0 * out, base - side];
+        painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
+    }
 }
 
 /// Let the user drag `pos` around, keeping it in the unit square.

@@ -14,8 +14,9 @@ for concepts (considerations, utilities, VSE) and NOTES.md for naming and the to
 - `crates/mcelect-py` — PyO3/maturin bindings (`mcelect.simulate`, `load_config`) plus
   pydantic config models in `python/mcelect/config.py`.
 - `crates/mcelect-gui` — eframe/egui app for a single election on a 2-D `Electorate`,
-  native or in the browser (WASM). `scene.rs` holds the model and its tests (no egui);
-  `app.rs` draws it. See `design_docs/educational-gui.md`.
+  native or in the browser (WASM). `scene.rs` holds the model and its tests and
+  `yee.rs` the Yee maps (no egui); `app.rs` draws them, with `symbols.rs` for the voter
+  factions' symbols. See `design_docs/educational-gui.md`.
 - `configs/` — example configs. The Python tests round-trip every one of them, so a new or
   changed config must stay valid.
 - `results/`, `study/` — analysis notebooks; not part of the build.

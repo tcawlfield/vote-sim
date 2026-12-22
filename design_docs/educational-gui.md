@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–4 done.
+Status: in progress. Steps 1–5 done.
 
 ## Goals
 
@@ -49,8 +49,18 @@ per method, and the "behind the scenes" view.
 - **A classic Yee diagram** has one faction with nonzero popularity, and
   scans that faction's `voter_center` with its `candidate_center` held
   fixed.
-- **At most 64 voters** (selectable), to keep the ballot table readable and
-  the Yee scans fast.
+- **At most 200 voters** (60 to start, on a logarithmic slider), so each
+  still has a visible dot and a row in the ballot table, and a Yee map stays
+  live while dragging.
+- **Voter factions look nothing like candidates.** Candidates are colored
+  letters; factions are gray symbols (dot, triangle, square, diamond, star,
+  x). A faction's voters have no tie to the candidate it's paired with in the
+  `Electorate`, so nothing should suggest one. Every faction brings a
+  candidate, so there can't be more factions than candidates. Only the first
+  faction starts with voters, as in a classic Yee diagram; one with no
+  popularity has no center on the canvas and isn't in the Yee map menu. The
+  symbols are drawn (`symbols.rs`): egui's fonts have them only between them,
+  at different sizes.
 
 ## Steps
 
@@ -119,16 +129,27 @@ per method, and the "behind the scenes" view.
      down) as solid arcs on one side, skipped ones dotted on the other.
    - [ ] Later: Range and STAR report each voter's score thresholds, drawn as
      circles around the hovered voter.
-5. [ ] Yee regions for a selected faction or candidate.
+5. [x] Yee regions for a selected faction or candidate (`yee.rs`): the
+   "Yee map" menu picks a faction's voter center or a candidate, and each
+   point of a 257 × 257 lattice is colored by who would win if it moved
+   there, the seed and everything else staying put. Coarse to fine: a
+   17 × 17 pass, then at each finer spacing only points whose coarser corners
+   disagree get an election (an island inside one coarse cell can be
+   missed). That's about 2,000 elections instead of 66,049: natively 12-18 ms
+   at 60 voters and 29-47 ms at 200, so no web worker. `YeeMap::refine` runs
+   for up to 12 ms a frame and resumes in the next. The map is live: any
+   change to the scene, even mid-drag, restarts it, and the old picture stays
+   until the new first pass is done (at most 7 ms at 200 voters). Drawn as
+   a texture behind the dots; four arrowheads, like a "move" cursor, mark
+   what the map moves.
 6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
    other considerations.
 
 ## Open questions
 
-- **Yee diagram cost.** A 200×200 grid is 40,000 elections per method per
-  drag. Plan: coarse-to-fine (refine only cells whose neighbors differ), in a
-  web worker. WASM threads need COOP/COEP headers, which GitHub Pages can't
-  set, so assume one worker.
+- **Yee diagram cost** (settled in step 5): coarse to fine over a few
+  frames is fast enough; a web worker isn't needed. WASM threads would need
+  COOP/COEP headers, which GitHub Pages can't set.
 - **Ties** are settled by `tie_rng`, seeded from the column name, so redraws
   are stable; tie regions may look speckled. Explain in a tooltip?
 - **Strategic methods** need a poll: run the honest pre-poll on the same
@@ -136,9 +157,5 @@ per method, and the "behind the scenes" view.
 - **Layout**: space on the left; ballots above the explanation on the right;
   method picker on top. Plan for at least 900 px of height. A phone in
   landscape might want three columns: space, ballots, explanation.
-- **Voter factions shown apart from candidates** (faction symbols, candidate
-  letters). Every `Electorate` faction brings a candidate, so there can't be
-  more voter factions than candidates; the controls enforce that, and a
-  faction with no popularity is hidden.
 - Should the GUI ever run many trials (VSE for a configuration)? That would
   mean exposing `TrialRunner` outside `batch`.
