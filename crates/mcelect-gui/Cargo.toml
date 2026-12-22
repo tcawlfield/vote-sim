@@ -1,0 +1,37 @@
+[package]
+name = "mcelect-gui"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+description = "Interactive, browser-ready views of mcelect elections"
+publish = false
+
+[dependencies]
+# Without `batch`: no threads or Parquet, so it builds for the browser.
+mcelect = { path = "../mcelect", default-features = false }
+# glow rather than the default wgpu: on the web, wgpu needs WebGL2, which
+# Chrome often withholds on Linux; glow falls back to WebGL1. It's smaller too.
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "wayland",
+    "web_screen_reader",
+    "x11",
+] }
+egui_extras = "0.38"
+rand = { version = "0.10", default-features = false, features = ["std", "std_rng"] }
+serde_json = "1.0"
+log = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Window"] }
+
+[[bin]]
+name = "mcelect-gui"
+path = "src/main.rs"
+bench = false
+doc = false

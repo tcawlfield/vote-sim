@@ -7,3 +7,5 @@ __pycache__
 .venv
 /study
 .pytest_cache/
+# trunk build output
+/crates/mcelect-gui/dist/

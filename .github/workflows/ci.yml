@@ -24,8 +24,9 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  # The library without `batch` (threads, Arrow/Parquet), as a browser app would
-  # use it. `--all-features` above never turns `batch` off.
+  # The library without `batch` (threads, Arrow/Parquet), as the browser app
+  # uses it, and the app itself. `--all-features` above never turns `batch` off,
+  # and mcelect-gui is outside the default members.
   wasm:
     runs-on: ubuntu-latest
     steps:
@@ -37,6 +38,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p mcelect --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test -p mcelect --no-default-features
+      - run: cargo clippy -p mcelect-gui --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p mcelect-gui --all-targets -- -D warnings
+      - run: cargo test -p mcelect-gui
 
   python:
     runs-on: ubuntu-latest
