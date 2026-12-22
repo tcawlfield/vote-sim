@@ -105,12 +105,15 @@ per method, and the "behind the scenes" view.
      head" table (STAR's runoff in gold and silver; Minimax's rows by worst
      margin, a Worst column, and each row's worst cells marked) and the lock
      list, below the ballots in a scroll area capped at 55% of the height.
-   - [ ] Ranked Pairs' lock test isn't the textbook one. It keeps a pair if
-     some candidate is still unbeaten, not if the pair closes no cycle, so
-     it locks cycles that form below the leader. On random utilities with
-     101 voters it elects a different winner from textbook Ranked Pairs in
-     2.2% of elections (11% of those with a Condorcet cycle). Fixing it
-     changes results; zero-margin pairs need a decision too.
+   - [x] Ranked Pairs' lock test is now the textbook one: a pair is locked
+     in unless it would close a cycle (its loser already beats its winner
+     through locked pairs), and tied pairs are never locked. A tie for first
+     among several unbeaten candidates goes to `tie_rng`, as in the tally
+     methods; lower places go in candidate order. Before, a pair
+     stayed locked whenever someone was still unbeaten, which let cycles form
+     below the leader and elected a different winner in about 2% of random
+     elections. Checked against an independent implementation on 40,000
+     random elections.
    - [ ] Later: a digraph for Ranked Pairs without a layout algorithm:
      candidates in a column in finishing order, locked edges (all pointing
      down) as solid arcs on one side, skipped ones dotted on the other.
