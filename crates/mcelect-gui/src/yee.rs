@@ -30,6 +30,19 @@ pub enum YeeTarget {
     Candidate(usize),
 }
 
+impl YeeTarget {
+    /// Everything there is to move: the centers of the factions that have
+    /// voters, then the candidates.
+    pub fn choices(scene: &Scene) -> Vec<YeeTarget> {
+        let factions = scene.factions.iter().enumerate();
+        let voters = factions
+            .filter(|(_, faction)| faction.popularity > 0.0)
+            .map(|(ifac, _)| YeeTarget::Voters(ifac));
+        let candidates = (0..scene.factions.len()).map(YeeTarget::Candidate);
+        voters.chain(candidates).collect()
+    }
+}
+
 /// The winner at each point of the lattice, filled in coarse to fine.
 #[derive(Debug, Clone)]
 pub struct YeeMap {
@@ -65,6 +78,11 @@ impl YeeMap {
 
     pub fn is_done(&self) -> bool {
         self.spacing == 0
+    }
+
+    /// Whether every point has a winner to show: the first pass is done.
+    pub fn is_covered(&self) -> bool {
+        self.spacing < COARSE
     }
 
     /// How many elections the map has held so far.
@@ -184,6 +202,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_factions_with_voters_can_be_moved() {
+        assert_eq!(
+            YeeTarget::choices(&two_candidates(MethodChoice::Plurality)),
+            [
+                YeeTarget::Voters(0),
+                YeeTarget::Candidate(0),
+                YeeTarget::Candidate(1)
+            ]
+        );
+    }
+
     fn finish(map: &mut YeeMap) {
         map.refine(|| true);
         assert!(map.is_done());
@@ -237,6 +267,7 @@ mod tests {
         let mut map = YeeMap::new(&scene, YeeTarget::Voters(0));
         assert!(map.refine(|| false));
         assert_eq!(map.elections(), 1);
+        assert!(!map.is_covered());
         assert_eq!(map.winner_at(0, 0), Some(0));
         assert_eq!(map.winner_at(SIDE - 1, 0), None, "not reached yet");
 
@@ -248,6 +279,7 @@ mod tests {
             budget > 1
         });
         assert_eq!(map.elections(), first_pass + 1);
+        assert!(map.is_covered());
         // The second pass has started; its points show their cell's corner.
         assert_eq!(map.winner_at(SIDE - 2, 1), Some(1));
 

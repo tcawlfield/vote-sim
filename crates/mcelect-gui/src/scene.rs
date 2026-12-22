@@ -20,8 +20,8 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 
 /// The most voters a scene can have: enough to see a distribution, few enough
-/// to read every ballot.
-pub const MAX_VOTERS: usize = 64;
+/// that each still has a visible dot and a row in the ballot table.
+pub const MAX_VOTERS: usize = 200;
 
 /// One candidate and the cloud of voters around a center of its own.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,18 +141,18 @@ impl Outcome {
 
 impl Default for Scene {
     fn default() -> Self {
-        let faction = |candidate: [f64; 2], voter_center: [f64; 2]| Faction {
+        let faction = |candidate, voter_center, popularity| Faction {
             candidate,
             voter_center,
-            popularity: 1.0,
+            popularity,
         };
         Scene {
             factions: vec![
-                faction([-0.5, 0.2], [-0.4, 0.3]),
-                faction([0.1, -0.1], [0.0, -0.2]),
-                faction([0.6, 0.4], [0.5, 0.3]),
+                faction([-0.5, 0.2], [-0.4, 0.3], 1.0),
+                faction([0.1, -0.1], [0.0, -0.2], 0.0),
+                faction([0.6, 0.4], [0.5, 0.3], 0.0),
             ],
-            nvtr: 30,
+            nvtr: 60,
             voter_spread: 0.25,
             symmetric_voters: true,
             seed: 1,
@@ -379,9 +379,10 @@ mod tests {
     #[test]
     fn a_faction_with_no_popularity_has_no_voters() {
         let mut scene = Scene::default();
-        scene.factions[1].popularity = 0.0;
+        scene.factions[2].popularity = 1.0;
         let outcome = scene.run();
-        assert!(!outcome.voter_factions.contains(&1));
+        let has_voters = [0, 1, 2].map(|ifac| outcome.voter_factions.contains(&ifac));
+        assert_eq!(has_voters, [true, false, true]);
     }
 
     #[test]

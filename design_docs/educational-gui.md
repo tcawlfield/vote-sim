@@ -49,8 +49,18 @@ per method, and the "behind the scenes" view.
 - **A classic Yee diagram** has one faction with nonzero popularity, and
   scans that faction's `voter_center` with its `candidate_center` held
   fixed.
-- **At most 64 voters** (selectable), to keep the ballot table readable and
-  the Yee scans fast.
+- **At most 200 voters** (60 to start, on a logarithmic slider), so each
+  still has a visible dot and a row in the ballot table, and a Yee map stays
+  live while dragging.
+- **Voter factions look nothing like candidates.** Candidates are colored
+  letters; factions are gray symbols (dot, triangle, square, diamond, star,
+  x). A faction's voters have no tie to the candidate it's paired with in the
+  `Electorate`, so nothing should suggest one. Every faction brings a
+  candidate, so there can't be more factions than candidates. Only the first
+  faction starts with voters, as in a classic Yee diagram; one with no
+  popularity has no center on the canvas and isn't in the Yee map menu. The
+  symbols are drawn (`symbols.rs`): egui's fonts have them only between them,
+  at different sizes.
 
 ## Steps
 
@@ -125,11 +135,12 @@ per method, and the "behind the scenes" view.
    there, the seed and everything else staying put. Coarse to fine: a
    17 × 17 pass, then at each finer spacing only points whose coarser corners
    disagree get an election (an island inside one coarse cell can be
-   missed). That's about 2,000 elections instead of 66,049, some 10 ms
-   natively at 30 voters, so no web worker: `YeeMap::refine` runs for up to
-   12 ms a frame and resumes in the next. While anything is dragged the map
-   is hidden; on release it's recomputed if the scene changed. Drawn as a
-   texture behind the dots.
+   missed). That's about 2,000 elections instead of 66,049: natively 12-18 ms
+   at 60 voters and 29-47 ms at 200, so no web worker. `YeeMap::refine` runs
+   for up to 12 ms a frame and resumes in the next. The map is live: any
+   change to the scene, even mid-drag, restarts it, and the old picture stays
+   until the new first pass is done (at most 7 ms at 200 voters). Drawn as
+   a texture behind the dots.
 6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
    other considerations.
 
@@ -145,9 +156,5 @@ per method, and the "behind the scenes" view.
 - **Layout**: space on the left; ballots above the explanation on the right;
   method picker on top. Plan for at least 900 px of height. A phone in
   landscape might want three columns: space, ballots, explanation.
-- **Voter factions shown apart from candidates** (faction symbols, candidate
-  letters). Every `Electorate` faction brings a candidate, so there can't be
-  more voter factions than candidates; the controls enforce that, and a
-  faction with no popularity is hidden.
 - Should the GUI ever run many trials (VSE for a configuration)? That would
   mean exposing `TrialRunner` outside `batch`.
