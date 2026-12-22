@@ -140,7 +140,8 @@ per method, and the "behind the scenes" view.
    for up to 12 ms a frame and resumes in the next. The map is live: any
    change to the scene, even mid-drag, restarts it, and the old picture stays
    until the new first pass is done (at most 7 ms at 200 voters). Drawn as
-   a texture behind the dots.
+   a texture behind the dots; four arrowheads, like a "move" cursor, mark
+   what the map moves.
 6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
    other considerations.
 

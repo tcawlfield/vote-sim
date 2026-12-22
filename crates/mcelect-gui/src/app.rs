@@ -195,7 +195,8 @@ impl eframe::App for App {
                 }
             });
         egui::CentralPanel::default().show(ui, |ui| {
-            let yee = self.yee.as_ref().map(|(_, texture)| texture);
+            let texture = self.yee.as_ref().map(|(_, texture)| texture);
+            let yee = self.yee_target.zip(texture);
             let canvas_hover = issue_space(ui, &mut self.scene, outcome.as_ref(), hover, yee);
             hover = hover.or(canvas_hover);
         });
@@ -741,18 +742,15 @@ fn ballot_columns(table: TableBuilder<'_>, ncand: usize, by_candidate: bool) -> 
     }
 }
 
-/// A Marks ballot's cell: blank for no votes, a dot for Plurality's vote, a
-/// check for an approval, else the number of votes. The dot and check are
-/// drawn: egui's default fonts have neither.
+/// A Marks ballot's cell: blank for no votes, a check for Plurality's vote or
+/// an approval, else the number of votes. The check is drawn: egui's text font
+/// lacks it.
 fn mark(ui: &mut egui::Ui, method: MethodChoice, votes: i32) {
     let center = ui.max_rect().center();
     let stroke = Stroke::new(2.0, ui.visuals().strong_text_color());
     match (method, votes) {
         (_, 0) => {}
-        (MethodChoice::Plurality, _) => {
-            ui.painter().circle_filled(center, 4.0, stroke.color);
-        }
-        (MethodChoice::Approval, _) => {
+        (MethodChoice::Plurality | MethodChoice::Approval, _) => {
             let at = |x: f32, y: f32| center + Vec2::new(x, y);
             ui.painter()
                 .line(vec![at(-5.0, 0.0), at(-1.5, 4.0), at(5.0, -4.5)], stroke);
@@ -764,20 +762,21 @@ fn mark(ui: &mut egui::Ui, method: MethodChoice, votes: i32) {
 }
 
 /// Draw the issue space and handle dragging. `hover` is a voter hovered in the
-/// table; returns the voter hovered here, if any.
+/// table; returns the voter hovered here, if any. `yee` is a map to show
+/// behind it all, and what the map moves.
 fn issue_space(
     ui: &mut egui::Ui,
     scene: &mut Scene,
     outcome: Option<&Outcome>,
     hover: Option<Hover>,
-    yee: Option<&TextureHandle>,
+    yee: Option<(YeeTarget, &TextureHandle)>,
 ) -> Option<Hover> {
     let side = ui.available_size().min_elem();
     let (response, painter) = ui.allocate_painter(Vec2::splat(side), Sense::hover());
     let painter = painter.with_clip_rect(response.rect);
     let view = View::new(response.rect);
     painter.rect_filled(response.rect, 4.0, ui.visuals().extreme_bg_color);
-    if let Some(texture) = yee {
+    if let Some((_, texture)) = yee {
         // Each pixel is centered on its lattice point, so the picture reaches
         // half a pixel past the square.
         let half_pixel = 1.0 / (yee::SIDE - 1) as f64;
@@ -872,7 +871,27 @@ fn issue_space(
             Color32::WHITE,
         );
     }
+    if let Some((target, _)) = yee {
+        let (pos, radius) = match target {
+            YeeTarget::Voters(ifac) => (scene.factions[ifac].voter_center, CENTER_RADIUS),
+            // Clear of the winner's ring.
+            YeeTarget::Candidate(ifac) => (scene.factions[ifac].candidate, CANDIDATE_RADIUS + 5.0),
+        };
+        let color = ui.visuals().strong_text_color();
+        move_arrows(&painter, view.to_screen(pos), radius + 4.0, color);
+    }
     canvas_hover
+}
+
+/// Arrowheads pointing up, down, left and right from a circle around `center`:
+/// the Yee map is about moving what's there.
+fn move_arrows(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    for out in [Vec2::UP, Vec2::DOWN, Vec2::LEFT, Vec2::RIGHT] {
+        let base = center + radius * out;
+        let side = 5.0 * out.rot90();
+        let corners = vec![base + side, base + 7.0 * out, base - side];
+        painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
+    }
 }
 
 /// Let the user drag `pos` around, keeping it in the unit square.
