@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Notebooks and analysis scripts for exploring mcelect simulation output"
 requires-python = ">=3.12"
 dependencies = [
+    "mcelect",
     "seaborn",
     "pyarrow!=19.0.0",
     "awkward",
@@ -23,3 +24,7 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+# After changing Rust code: uv sync --reinstall-package mcelect
+mcelect = { path = "../crates/mcelect-py", editable = true }

@@ -1,134 +1,92 @@
 # © Copyright 2026 Topher Cawlfield
 # SPDX-License-Identifier: Apache-2.0
 
-from tempfile import TemporaryDirectory
-from pathlib import Path
-import subprocess
-import shutil
-import copy
-from collections import defaultdict
+"""Helpers for running a simulation over a range of configs and comparing methods.
 
-import numpy as np
-import tomlkit
-import awkward as ak
-import pandas as pd
-import polars as pl
-from IPython.display import display
+Write a function that builds a config from the parameters of interest, then sweep it::
 
-MODULE_PATH = Path(__file__).parent
-VOTING = MODULE_PATH / ".." / "target" / "release" / "mcelect"
-
-
-def do_run(config, trials, *, as_polars=False) -> ak.Array:
-    with TemporaryDirectory() as temp_dir:
-        temp_dir = Path(temp_dir)
-        config_file = temp_dir / "config.toml"
-        with open(config_file, "w") as fout:
-            tomlkit.dump(config, fout)
-        pq_file = temp_dir / "results.parquet"
-        cp = subprocess.run(
-            [
-                VOTING,
-                "-c",
-                config_file,
-                "-o",
-                pq_file,
-                "-t",
-                str(trials),
+    def polarized(sigma, halfsep=1.5):
+        return Config(
+            voters=51,
+            candidates=5,
+            considerations=[
+                Issues([Issue(sigma=sigma, halfcsep=halfsep, halfvsep=halfsep)])
             ],
-            check=False,
-            capture_output=True,
+            methods=[Plurality(strat="Honest"), InstantRunoff()],
         )
-        last_config_file = "/tmp/voting_last_config.toml"
-        shutil.copyfile(config_file, last_config_file)
-        if cp.returncode != 0:
-            print(cp.stderr)
-            raise ValueError(f"voting process failed -- see perhaps {last_config_file}")
-        results = pl.read_parquet(pq_file) if as_polars else ak.from_parquet(pq_file)
-    return results
+
+    df = run_experiment(sweep(polarized, sigma=[0.25, 1, 2], halfsep=[0, 1.5]))
+    df.pivot("method", index=["sigma", "halfsep"], values="mean_regret")
+
+To vary a config from a file, have the function change a copy of it::
+
+    base = Config.from_file("../configs/default.toml")
+
+    def with_voters(voters):
+        config = base.model_copy(deep=True)
+        config.voters = voters
+        return config
+"""
+
+from collections.abc import Callable, Iterable, Iterator
+from itertools import product
+from typing import Any
+
+import mcelect
+import polars as pl
+import pyarrow as pa
+from mcelect.config import Config
 
 
-def config_series(base_config, parameter, pvalues):
+def sweep(
+    make_config: Callable[..., Config], **params: Iterable[Any]
+) -> Iterator[tuple[dict[str, Any], Config]]:
     """
-    Generates a sequence of configs based on the base config, with a dotted parameter
-    taking on a given sequence of values.
-    Returns a generator that yields tuples of (param_name, value, config)
+    Yields (point, config) for every combination of the parameter values, where point
+    is a dict of the arguments that make_config was called with.
     """
-    config = copy.deepcopy(base_config)
-    parameters = [int(p) if p.isnumeric() else p for p in parameter.split(".")]
-    last_parameter = parameters.pop()
-    for val in pvalues:
-        conf_item = config
-        for p in parameters:  # drill down into config
-            conf_item = conf_item[p]
-        assert last_parameter in conf_item, f"No such parameter {last_parameter}"
-        conf_item[last_parameter] = val
-        param_name = parameters[-1] if parameters else last_parameter
-        yield (param_name, val, config)
+    for values in product(*params.values()):
+        point = dict(zip(params, values))
+        yield point, make_config(**point)
 
 
-def run_experiment(config_seq, trials=2000, pi=False, sm=False):
+def summarize(results: pa.Table) -> pl.DataFrame:
     """
-    pi: show percent elections that are non-ideal
-    sm: Show smith set stats: avg_nsmith is average number of candidates in the Smith set (1 if no cycle)
-    {method}_insm: *percent* of time this method's winner is in the Smith set
+    Summarizes single-winner results from mcelect.simulate, one row per method:
+    mean_regret
+    pct_ideal: percent of elections won by the ideal candidate
+    pct_in_smith: percent of elections won by a member of the Smith set
+    mean_num_smith: average size of the Smith set (1 if no cycles); same for all methods
     """
-    iexp = 0
-    table_data = defaultdict(list)
-    for config_tuple in config_seq:
-        if isinstance(config_tuple, tuple):
-            (pname, pval, config) = config_tuple
-        else:
-            (pname, pval, config) = ("config_num", iexp, config_tuple)
-        iexp += 1  # Only for the case that config_seq is a list of configs.
-
-        results = do_run(config, trials)
-        table_data[pname].append(pval)
-        if sm:
-            table_data["avg_nsmith"].append(ak.mean(results.num_smith))
-        for f in results.methods.fields:
-            mean_regret = ak.mean(results.methods[f].regret)
-            table_data[f"{f}_mR"].append(mean_regret)
-            if pi:
-                percent_ideal = (
-                    ak.count(results.methods[f].regret[results.methods[f].regret == 0])
-                    / trials
-                    * 100.0
-                )
-                table_data[f"{f}_pi"].append(percent_ideal)
-            if sm:
-                in_smith = results.in_smith[
-                    np.arange(len(results)), results.methods[f].winner
-                ]
-                table_data[f"{f}_insm"].append(
-                    np.count_nonzero(in_smith) / len(in_smith) * 100
-                )
-    # print(repr(table_data))
-    return pd.DataFrame(table_data)
+    df = pl.DataFrame(results)
+    summaries = []
+    for method in df["methods"].struct.fields:
+        result = pl.col("methods").struct.field(method).struct
+        regret = result.field("regret")
+        in_smith = pl.col("in_smith").arr.get(result.field("winner"))
+        summaries.append(
+            df.select(
+                method=pl.lit(method),
+                mean_regret=regret.mean(),
+                pct_ideal=(regret == 0).mean() * 100,
+                pct_in_smith=in_smith.mean() * 100,
+                mean_num_smith=pl.col("num_smith").mean(),
+            )
+        )
+    return pl.concat(summaries)
 
 
-def run_experiment_smith(config_seq, trials=2000):
-    iexp = 0
-    table_data = defaultdict(list)
-    for config_tuple in config_seq:
-        if isinstance(config_tuple, tuple):
-            (pname, pval, config) = config_tuple
-        else:
-            (pname, pval, config) = ("config_num", iexp, config_tuple)
-        iexp += 1  # Only for the case that config_seq is a list of configs.
-
-        results = do_run(config, trials)
-        fields = get_fields(results)
-        table_data[pname].append(pval)
-        table_data["avg_nsmith"].append(ak.mean(results.num_smith))
-        for f in fields:
-            mean_regret = ak.mean(results[f]["regret"])
-            table_data[f"{f[2:]}_mR"].append(mean_regret)
-            num_in_smith = 0
-            for ins, winner in zip(results.in_smith, results[f].winner):
-                if ins[winner]:
-                    num_in_smith += 1
-            table_data[f"{f[2:]}_in_smth"].append(num_in_smith / len(results))
-
-    # print(repr(table_data))
-    return pd.DataFrame(table_data)
+def run_experiment(
+    points: Iterable[tuple[dict[str, Any], Config]], trials: int = 2000
+) -> pl.DataFrame:
+    """
+    Simulates each config from a sweep. Returns the columns of summarize, preceded by
+    one for each swept parameter, with one row per sweep point and method.
+    """
+    summaries = []
+    for point, config in points:
+        summary = summarize(mcelect.simulate(config, trials))
+        params = [pl.lit(value).alias(name) for name, value in point.items()]
+        summaries.append(summary.select(*params, pl.all()))
+    # Relaxed, so that a parameter can take a mix of ints and floats.
+    return pl.concat(summaries, how="vertical_relaxed")
