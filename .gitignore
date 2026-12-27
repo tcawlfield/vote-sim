@@ -9,3 +9,4 @@ __pycache__
 .pytest_cache/
 # trunk build output
 /crates/mcelect-gui/dist/
+.vscode
