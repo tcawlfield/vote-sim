@@ -5,7 +5,8 @@ description = "Notebooks and analysis scripts for exploring mcelect simulation o
 requires-python = ">=3.12"
 dependencies = [
     "mcelect",
-    "seaborn",
+    "plotly>=6",
+    "nbformat",  # plotly needs it to draw in a notebook
     "pyarrow!=19.0.0",
     "awkward",
     "s3fs",

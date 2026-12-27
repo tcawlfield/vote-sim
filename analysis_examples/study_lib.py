@@ -76,16 +76,51 @@ def summarize(results: pa.Table) -> pl.DataFrame:
     return pl.concat(summaries)
 
 
+def summarize_committee(results: pa.Table) -> pl.DataFrame:
+    """
+    Summarizes multi-winner results from mcelect.simulate, one row per method and
+    welfare function. The config needs committee_welfare.
+    welfare: column name of the welfare function that the committees are judged by
+    mean_regret: 0 for the best possible committee, 1 for an average one
+    pct_ideal: percent of elections won by the best possible committee
+    """
+    df = pl.DataFrame(results)
+    if "welfare" not in df.columns:
+        raise ValueError("no welfare columns: set committee_welfare in the config")
+    summaries = []
+    for method in df["methods"].struct.fields:
+        for welfare in df["welfare"].struct.fields:
+            method_welfare = (
+                pl.col("methods").struct.field(method).struct.field("welfare")
+            )
+            regret = method_welfare.struct.field(welfare).struct.field("regret")
+            summaries.append(
+                df.select(
+                    method=pl.lit(method),
+                    welfare=pl.lit(welfare),
+                    mean_regret=regret.mean(),
+                    # Rounding leaves the best committee's regret not quite 0.
+                    pct_ideal=(regret < 1e-9).mean() * 100,
+                )
+            )
+    return pl.concat(summaries)
+
+
 def run_experiment(
     points: Iterable[tuple[dict[str, Any], Config]], trials: int = 2000
 ) -> pl.DataFrame:
     """
-    Simulates each config from a sweep. Returns the columns of summarize, preceded by
-    one for each swept parameter, with one row per sweep point and method.
+    Simulates each config from a sweep. Returns the rows of summarize for every sweep
+    point, or of summarize_committee for multi-winner configs, with a column for each
+    swept parameter in front.
     """
     summaries = []
     for point, config in points:
-        summary = summarize(mcelect.simulate(config, trials))
+        results = mcelect.simulate(config, trials)
+        if config.mode == "multi_winner":
+            summary = summarize_committee(results)
+        else:
+            summary = summarize(results)
         params = [pl.lit(value).alias(name) for name, value in point.items()]
         summaries.append(summary.select(*params, pl.all()))
     # Relaxed, so that a parameter can take a mix of ints and floats.
