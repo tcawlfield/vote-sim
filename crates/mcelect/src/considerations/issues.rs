@@ -119,15 +119,16 @@ impl IssuesSim {
         >,
     ) {
         azip!((choice_posns in self.choice_positions.outer_iter(), ci_ca_score in &mut vtr_scores) {
+            let mut hypot_sq = 0.;
             azip!((choice_pos in choice_posns, vtr_pos in vtr_positions, hsq in &self.horizon_sq) {
                 let diffsq = (choice_pos - vtr_pos) * (choice_pos - vtr_pos);
                 if diffsq < *hsq {
-                    *ci_ca_score += diffsq;
+                    hypot_sq += diffsq;
                 } else {
-                    *ci_ca_score += *hsq;
+                    hypot_sq += *hsq; // Horizon cap is per-issue
                 }
             });
-            *ci_ca_score = -ci_ca_score.sqrt();
+            *ci_ca_score -= hypot_sq.sqrt();
         });
     }
 }
@@ -208,14 +209,14 @@ mod tests {
         let mut sim = make_sim(array![[0.0], [4.0]], &[default_big()]);
 
         let vtr_positions = vec![1.0];
-        // Pre-seed the row; one_voters_scores adds the squared distances in
-        // before taking the (negative) square root.
+        // Pre-seed the row, as an earlier consideration would.
+        // The distance (single issue) is subtracted from what's already there.
         let mut scores = array![[3.0, 3.0]];
         sim.one_voters_scores(&vtr_positions, scores.row_mut(0));
 
-        // choice 0: -sqrt(3 + 1) = -2, choice 1: -sqrt(3 + 9) = -sqrt(12)
-        assert_eq!(scores[(0, 0)], -2.0);
-        assert_abs_diff_eq!(scores[(0, 1)], -12.0_f64.sqrt(), epsilon = 1e-12);
+        // choice 0: 3 - 1 = 2, choice 1: 3 - 3 = 0
+        assert_eq!(scores[(0, 0)], 2.0);
+        assert_eq!(scores[(0, 1)], 0.);
     }
 
     #[test]
