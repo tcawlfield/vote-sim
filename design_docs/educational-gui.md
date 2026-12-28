@@ -134,7 +134,7 @@ per method, and the "behind the scenes" view.
      - [x] Ranked methods and Borda: a ring through each candidate, in its
        color, so the innermost is the first choice. Multivote: a line per
        vote, side by side. Neither needs anything new from mcelect.
-     - [ ] `Explanation::thresholds` for Range (so Approval) and STAR: per
+     - [x] `Explanation::thresholds` for Range (so Approval) and STAR: per
        voter, the lowest utility that earns each score above 0. In utilities,
        not distances, so mcelect needn't know about the canvas. A property
        test: the thresholds reproduce every ballot, honest or strategic.

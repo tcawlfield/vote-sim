@@ -206,6 +206,7 @@ mod tests {
             r#"{"Plurality": {"strat": "Honest"}}"#,
             r#"{"Plurality": {"strat": "Strategic"}}"#,
             r#"{"Range": {"strat": "Honest", "nranks": 5}}"#,
+            r#"{"Range": {"strat": "Strategic", "nranks": 5}}"#,
             r#"{"Range": {"strat": "Strategic", "nranks": 2}}"#,
             r#"{"InstantRunoff": {}}"#,
             r#"{"Borda": {"strat": "Honest"}}"#,
@@ -274,6 +275,7 @@ mod tests {
                 check_rounds(&explanation, &method);
                 check_pairwise(&explanation, &method, sim);
                 check_locks(&explanation, &method);
+                check_thresholds(&explanation, &method, sim);
                 match &explanation.ballots {
                     Ballots::Ranked(ranks) => {
                         assert_eq!(ranks.nrows(), sim.nvtr, "{method:?}");
@@ -286,6 +288,26 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// Methods that score by utility: a candidate's score is how many of the
+    /// voter's thresholds their utility reaches.
+    fn check_thresholds(explanation: &Explanation, method: &Method, sim: &Sim) {
+        let scores = matches!(method, Method::Range(_) | Method::STAR(_));
+        assert_eq!(explanation.thresholds.is_some(), scores, "{method:?}");
+        let Some(thresholds) = &explanation.thresholds else {
+            return;
+        };
+        let (Ballots::Marks(ballots) | Ballots::Scores(ballots)) = &explanation.ballots else {
+            panic!("{method:?} has no scores");
+        };
+        for ((ivtr, icand), &score) in ballots.indexed_iter() {
+            let row = thresholds.row(ivtr);
+            assert!(row.iter().is_sorted(), "{method:?}: {row}");
+            let utility = sim.scores[(ivtr, icand)];
+            let reached = row.iter().filter(|&&t| utility >= t).count() as i32;
+            assert_eq!(reached, score, "{method:?}: {utility} against {row}");
+        }
     }
 
     /// An elimination count's rounds, one per candidate out plus the last,

@@ -1,7 +1,7 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-use ndarray::{ArrayView, ArrayView1, Ix1};
+use ndarray::{Array2, ArrayView, ArrayView1, Ix1};
 use serde::{Deserialize, Serialize};
 
 use super::ColName;
@@ -132,8 +132,11 @@ impl MethodSim for RangeVotingSim {
         } else {
             Ballots::Scores(scores)
         };
+        let p = &self.params;
+        let thresholds = score_thresholds(p.strat, p.nranks, p.strategic_stretch_factor, sim, poll);
         Explanation {
             totals: Some(self.tallies.clone()),
+            thresholds: Some(thresholds),
             ..Explanation::new(standings, ballots)
         }
     }
@@ -166,11 +169,57 @@ pub(super) fn fill_scored_ballot(
     match strat {
         Strategy::Honest => fill_range_ballot(vscores, nranks, ballot),
         Strategy::Strategic => {
-            let poll = poll.expect("a strategic scored ballot needs an honest poll");
-            let score_break = (vscores[poll.winner().cand] + vscores[poll.runnerup().cand]) / 2.0;
+            let score_break = strategic_break(vscores, poll);
             fill_range_ballot_strat(vscores, nranks, ballot, score_break, stretch_factor);
         }
     }
+}
+
+/// The utility from which strategic voters stretch their scores: halfway
+/// between the poll's front-runners.
+fn strategic_break(vscores: &ArrayView1<f64>, poll: Option<&Standings>) -> f64 {
+    let poll = poll.expect("a strategic scored ballot needs an honest poll");
+    (vscores[poll.winner().cand] + vscores[poll.runnerup().cand]) / 2.0
+}
+
+/// [`Explanation::thresholds`] for the ballots [`fill_scored_ballot`] fills:
+/// the utilities at which each voter's score goes up. Assumes that
+/// `stretch_factor` is at least 1; less would score some candidates below
+/// others the voter likes less.
+pub(super) fn score_thresholds(
+    strat: Strategy,
+    nranks: i32,
+    stretch_factor: f64,
+    sim: &Sim,
+    poll: Option<&Standings>,
+) -> Array2<f64> {
+    let mut thresholds = Array2::zeros((sim.nvtr, (nranks - 1) as usize));
+    for (vscores, mut row) in sim.scores.rows().into_iter().zip(thresholds.rows_mut()) {
+        let min_score = vscores.iter().copied().reduce(f64::min).unwrap();
+        let max_score = vscores.iter().copied().reduce(f64::max).unwrap();
+        let score_range = max_score - min_score;
+        if score_range == 0.0 {
+            row.fill(f64::INFINITY);
+            continue;
+        }
+        let (score_break, stretch) = match strat {
+            Strategy::Honest => (f64::INFINITY, 1.0),
+            Strategy::Strategic => (strategic_break(&vscores, poll), stretch_factor),
+        };
+        let ranksz = score_range * stretch / ((nranks - 1) as f64);
+        // How much a utility from the break up is raised before it's scored.
+        let raise = score_range * (stretch - 1.0);
+        for (i, threshold) in row.iter_mut().enumerate() {
+            // The lowest score takes only half a step; see `fill_range_ballot`.
+            let needed = min_score + (i as f64 + 0.5) * ranksz;
+            *threshold = if needed < score_break {
+                needed
+            } else {
+                (needed - raise).max(score_break)
+            };
+        }
+    }
+    thresholds
 }
 
 pub fn fill_range_ballot(scores: &ArrayView<f64, Ix1>, ranks: i32, ballot: &mut [i32]) {
@@ -291,5 +340,33 @@ mod tests {
             Ballots::Marks(ndarray::array![[0, 1, 1], [1, 0, 0]])
         );
         assert_eq!(approval.totals, Some(vec![1, 1, 1]));
+    }
+
+    #[test]
+    fn honest_thresholds_are_evenly_spaced() {
+        let mut sim = Sim::new(3, 2);
+        sim.scores = ndarray::array![[0., 5., 10.], [3., 3., 3.]];
+        let thresholds = score_thresholds(Strategy::Honest, 6, 4.0, &sim, None);
+        let never = f64::INFINITY;
+        assert_eq!(
+            thresholds,
+            ndarray::array![[1., 3., 5., 7., 9.], [never, never, never, never, never]]
+        );
+        let approval = score_thresholds(Strategy::Honest, 2, 4.0, &sim, None);
+        assert_eq!(approval, ndarray::array![[5.], [never]]);
+    }
+
+    /// Scores 1 to 4 are all skipped: a strategic voter jumps from 0 to 5
+    /// halfway between the front-runners.
+    #[test]
+    fn strategic_thresholds_meet_between_the_front_runners() {
+        let mut sim = Sim::new(3, 1);
+        sim.scores = ndarray::array![[0., 4., 10.]];
+        let mut poll = Standings::with_capacity(3);
+        for (cand, score) in [(2, 9.0), (1, 5.0), (0, 0.0)] {
+            poll.push(cand, score);
+        }
+        let thresholds = score_thresholds(Strategy::Strategic, 6, 100.0, &sim, Some(&poll));
+        assert_eq!(thresholds, ndarray::array![[7., 7., 7., 7., 7.]]);
     }
 }
