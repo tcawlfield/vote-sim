@@ -7,13 +7,15 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2
 
 use mcelect::methods::Ballots;
 
-use crate::scene::{Outcome, Scene};
+use crate::scene::{MethodChoice, Outcome, Scene};
 use crate::symbols::{self, ARROW_LENGTH, CANDIDATE_RADIUS, COLORS, arrowhead, candidate};
 use crate::voter_tables::{Hover, Place, utility_text};
 use crate::yee::{self, YeeTarget};
 
 const VOTER_RADIUS: f32 = 3.5;
 const CENTER_RADIUS: f32 = 9.0;
+/// The gap between the parallel lines of a voter's several votes.
+const VOTE_SPACING: f32 = 4.0;
 
 /// Draw the issue space and handle dragging. `hover` is a voter hovered in the
 /// table; returns the voter hovered here, if any. `yee` is a map to show
@@ -70,6 +72,12 @@ pub fn issue_space(
             });
         }
         let highlighted = hover.or(canvas_hover).map(|h| h.voter);
+        // Beneath the dots.
+        if let Some(ivtr) = highlighted
+            && is_ranking(scene.method, &outcome.ballots)
+        {
+            rank_rings(&painter, &view, scene, outcome.voter_positions[ivtr]);
+        }
         for (ivtr, &pos) in outcome.voter_positions.iter().enumerate() {
             let color = ui.visuals().text_color();
             let ifac = outcome.voter_factions[ivtr];
@@ -77,25 +85,19 @@ pub fn issue_space(
         }
         if let Some(ivtr) = highlighted {
             let pos = view.to_screen(outcome.voter_positions[ivtr]);
-            // Lines to the candidates a voter marked, or else to their favorite.
-            let marked: Vec<usize> = match &outcome.ballots {
-                Ballots::Marks(marks) => marks
-                    .row(ivtr)
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &votes)| votes > 0)
-                    .map(|(ifac, _)| ifac)
-                    .collect(),
-                _ => vec![outcome.rankings[ivtr][0]],
-            };
-            for ifac in marked {
+            let votes = vote_lines(scene.method, outcome, ivtr);
+            for (ifac, &votes) in votes.iter().enumerate() {
                 let target = view.to_screen(scene.factions[ifac].candidate);
-                painter.line_segment([pos, target], Stroke::new(1.5, COLORS[ifac]));
+                parallel_lines(&painter, pos, target, votes, COLORS[ifac]);
             }
             if show_utilities {
                 for (ifac, &utility) in outcome.utilities.row(ivtr).iter().enumerate() {
                     let target = view.to_screen(scene.factions[ifac].candidate);
-                    painter.line_segment([pos, target], Stroke::new(1.0, COLORS[ifac]));
+                    // Not among a candidate's vote lines, where it would look
+                    // like one more vote.
+                    if votes[ifac] == 0 {
+                        painter.line_segment([pos, target], Stroke::new(1.0, COLORS[ifac]));
+                    }
                     let font = egui::FontId::proportional(12.0);
                     let color = ui.visuals().strong_text_color();
                     let text = painter.layout_no_wrap(utility_text(utility), font, color);
@@ -139,6 +141,44 @@ pub fn issue_space(
         move_arrows(&painter, view.to_screen(pos), radius + 4.0, color);
     }
     canvas_hover
+}
+
+/// Whether a method's ballots say no more than each voter's order of
+/// preference. Borda's points do, though they're scores.
+fn is_ranking(method: MethodChoice, ballots: &Ballots) -> bool {
+    method == MethodChoice::Borda || matches!(ballots, Ballots::Ranked(_))
+}
+
+/// A ring around the voter at `voter` through each candidate, in its color:
+/// the innermost is the voter's first choice, the next their second, and so on.
+fn rank_rings(painter: &egui::Painter, view: &View, scene: &Scene, voter: [f64; 2]) {
+    let center = view.to_screen(voter);
+    for (faction, &color) in scene.factions.iter().zip(&COLORS) {
+        let radius = center.distance(view.to_screen(faction.candidate));
+        painter.circle_stroke(center, radius, Stroke::new(1.5, color));
+    }
+}
+
+/// How many lines to draw from voter `ivtr` to each candidate: one per vote,
+/// or none where rings show the ballot. A scored ballot gets one line, to the
+/// voter's favorite.
+fn vote_lines(method: MethodChoice, outcome: &Outcome, ivtr: usize) -> Vec<i32> {
+    let mut lines = vec![0; outcome.standings.len()];
+    if let Ballots::Marks(marks) = &outcome.ballots {
+        lines = marks.row(ivtr).to_vec();
+    } else if !is_ranking(method, &outcome.ballots) {
+        lines[outcome.rankings[ivtr][0]] = 1;
+    }
+    lines
+}
+
+/// `count` lines side by side, centered on the line between two points.
+fn parallel_lines(painter: &egui::Painter, from: Pos2, to: Pos2, count: i32, color: Color32) {
+    let across = (to - from).normalized().rot90() * VOTE_SPACING;
+    for i in 0..count {
+        let offset = across * (i as f32 - (count - 1) as f32 / 2.0);
+        painter.line_segment([from + offset, to + offset], Stroke::new(1.5, color));
+    }
 }
 
 /// Arrowheads pointing up, down, left and right from a circle around `center`:

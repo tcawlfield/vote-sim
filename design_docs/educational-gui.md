@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–5 and 6a done.
+Status: in progress. Steps 1–6 done, but for the score rings in step 4.
 
 ## Goals
 
@@ -15,7 +15,7 @@ Two mostly separate goals:
    behind the dots by who would win if that thing moved there.
 2. **How the simulation works.** Show the (perceived) utility matrix with the
    hovered voter's row and the candidates' columns highlighted, and how each row
-   becomes a ballot. Then add considerations beyond 2-D factions, one at a time.
+   becomes a ballot.
 
 Single-winner only, to start.
 
@@ -129,8 +129,16 @@ per method, and the "behind the scenes" view.
      solid arrows on the right, skipped ones dashed on the left. Locked pairs
      all point down and skipped cycles back up (tested in `scene.rs`); ties
      have no arrowhead.
-   - [ ] Later: Range and STAR report each voter's score thresholds, drawn as
-     circles around the hovered voter.
+   - What the hovered voter's ballot looks like on the canvas. Rings are
+     beneath the dots.
+     - [x] Ranked methods and Borda: a ring through each candidate, in its
+       color, so the innermost is the first choice. Multivote: a line per
+       vote, side by side. Neither needs anything new from mcelect.
+     - [ ] `Explanation::thresholds` for Range (so Approval) and STAR: per
+       voter, the lowest utility that earns each score above 0. In utilities,
+       not distances, so mcelect needn't know about the canvas. A property
+       test: the thresholds reproduce every ballot, honest or strategic.
+     - [ ] Those thresholds as thin gray rings between candidates.
 5. [x] Yee regions for a selected faction or candidate (`yee.rs`): the
    "Yee map" menu picks a faction's voter center or a candidate, and each
    point of a 257 × 257 lattice is colored by who would win if it moved
@@ -153,7 +161,13 @@ per method, and the "behind the scenes" view.
      in the ballots or in the matrix highlights them in all three, and while
      the window is open the canvas draws the voter's line to every candidate,
      labeled with the utility.
-   - [ ] 6b. Noise and other considerations, one at a time.
+   - 6b, noise (`Irrational`) and other considerations, is out of scope. The
+     app is about how voting methods work, and it relies on a ballot
+     following from distances in the issue space: with noise, the rings
+     around a voter would be wrong and the Yee maps harder to read. How
+     mcelect builds an electorate suits a notebook or an article better.
+     `QGaussian2` is left out too: it changes no honest ranking, only scores
+     and how votes are split.
 
 ## Open questions
 
