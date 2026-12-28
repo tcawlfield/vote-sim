@@ -130,8 +130,8 @@ fn round_cell(
 
 /// The head-to-head counts: how many voters prefer each row's candidate to
 /// each column's. The hovered voter's ballot adds one to every outlined cell.
-/// STAR highlights its runoff; Minimax lists the candidates by their worst
-/// margin and marks where it comes from.
+/// STAR highlights its runoff; Minimax adds each candidate's worst margin and
+/// marks where it comes from.
 fn pairwise_table(
     ui: &mut egui::Ui,
     outcome: &Outcome,
@@ -150,14 +150,9 @@ fn pairwise_table(
         }
         MethodChoice::Minimax => {
             "Voters preferring the row's candidate to the column's. Worst: a \
-             candidate's worst margin, votes for less against. The best worst wins."
+             candidate's worst margin, votes for less against. The highest Worst wins."
         }
         _ => "Voters preferring the row's candidate to the column's.",
-    };
-    let rows: Vec<usize> = if minimax {
-        outcome.standings.iter().map(|&(ifac, _)| ifac).collect()
-    } else {
-        (0..ncand).collect()
     };
     let margin = |i: usize, j: usize| pairwise[(i, j)] - pairwise[(j, i)];
     let worst = |i: usize| (0..ncand).filter(|&j| j != i).map(|j| margin(i, j)).min();
@@ -193,7 +188,7 @@ fn pairwise_table(
                     }
                 })
                 .body(|mut body| {
-                    for &i in &rows {
+                    for i in 0..ncand {
                         body.row(ROW_HEIGHT, |mut row| {
                             row.col(|ui| {
                                 ui.label(chip(i));
