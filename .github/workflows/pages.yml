@@ -1,0 +1,41 @@
+# Builds the browser app and publishes it at https://tcawlfield.github.io/vote-sim/.
+# Needs the repository's Settings > Pages > Source to be "GitHub Actions".
+name: Pages
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # Let a running deployment finish rather than cut it off.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22
+      # Trunk fetches the wasm-bindgen that Cargo.lock asks for. Relative URLs
+      # work wherever the site lives.
+      - run: trunk build --release --locked --public-url ./
+        working-directory: crates/mcelect-gui
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: crates/mcelect-gui/dist
+      - uses: actions/deploy-pages@v5
+        id: deployment
