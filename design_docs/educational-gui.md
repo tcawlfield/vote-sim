@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–5 done.
+Status: in progress. Steps 1–5 and 6a done.
 
 ## Goals
 
@@ -142,8 +142,16 @@ per method, and the "behind the scenes" view.
    until the new first pass is done (at most 7 ms at 200 voters). Drawn as
    a texture behind the dots; four arrowheads, like a "move" cursor, mark
    what the map moves.
-6. [ ] "Behind the scenes" view: utility matrix → ballots, then noise and
-   other considerations.
+6. "Behind the scenes" view: how the simulation gets from the issue space to
+   the ballots.
+   - [x] 6a. The utility matrix (`Outcome::utilities`), in a floating window
+     that a checkbox opens; once the idea is clear there's little to study in
+     it, so it gets no room in the layout. A row per voter, each cell tinted
+     by where it falls in that voter's range. Hovering a voter on the canvas,
+     in the ballots or in the matrix highlights them in all three, and while
+     the window is open the canvas draws the voter's line to every candidate,
+     labeled with the utility.
+   - [ ] 6b. Noise and other considerations, one at a time.
 
 ## Open questions
 
