@@ -214,7 +214,7 @@ pub fn utility_window(
     let mut row_hover = None;
     egui::Window::new("Utilities")
         .open(open)
-        .default_pos([24.0, 400.0])
+        .default_pos([290.0, 400.0])
         .default_size([300.0, 260.0])
         .show(ctx, |ui| {
             ui.label(
