@@ -112,8 +112,8 @@ per method, and the "behind the scenes" view.
      records it). `Ballots::prefers` tells the GUI which cells the hovered
      ballot adds to. STAR and Range now share `fill_scored_ballot`. Every
      method implements `explain`; the default is gone. GUI: a "Head to
-     head" table (STAR's runoff in gold and silver; Minimax's rows by worst
-     margin, a Worst column, and each row's worst cells marked) and the lock
+     head" table (STAR's runoff in gold and silver; for Minimax, a
+     Worst column and each row's worst cells marked) and the lock
      list, below the ballots in a scroll area capped at 55% of the height.
    - [x] Ranked Pairs' lock test is now the textbook one: a pair is locked
      in unless it would close a cycle (its loser already beats its winner
