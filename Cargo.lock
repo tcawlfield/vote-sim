@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "mcelect"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "approx",
  "arrow-array",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "mcelect-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "clap",
  "mcelect",
@@ -2345,7 +2345,7 @@ dependencies = [
 
 [[package]]
 name = "mcelect-gui"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "mcelect-py"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "arrow-array",
  "arrow-pyarrow",
