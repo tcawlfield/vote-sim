@@ -125,6 +125,10 @@ pub struct Outcome {
     pub ballots: Ballots,
     /// Each candidate's total over all ballots, for methods that add them up.
     pub totals: Option<Vec<i32>>,
+    /// `[(ivtr, s)]` is how near a candidate must be for voter `ivtr` to score
+    /// it above `s`, for methods that score by utility (Approval, Range,
+    /// STAR). Minus infinity for a voter just as far from every candidate.
+    pub score_distances: Option<Array2<f64>>,
     /// The rounds of an elimination count, first to last; else empty.
     pub rounds: Vec<Round>,
     /// `[(i, j)]` counts the voters preferring `i` to `j`, for head-to-head
@@ -257,6 +261,8 @@ impl Scene {
         let totals = explanation
             .totals
             .map(|totals| by_faction(&totals, faction_of));
+        // Utilities are minus distances; see `Self::electorate`.
+        let score_distances = explanation.thresholds.map(|utilities| -utilities);
         let rounds = explanation
             .rounds
             .into_iter()
@@ -293,6 +299,7 @@ impl Scene {
             rankings,
             ballots,
             totals,
+            score_distances,
             rounds,
             pairwise,
             locks,
@@ -395,6 +402,32 @@ mod tests {
                 let [cx, cy] = scene.factions[ifac].candidate;
                 let distance = (vx - cx).hypot(vy - cy);
                 assert!((utility + distance).abs() < 1e-12, "seed {seed}");
+            }
+        }
+    }
+
+    /// The canvas draws these as rings around a voter.
+    #[test]
+    fn a_score_is_how_many_rings_a_candidate_is_inside() {
+        for method in MethodChoice::ALL {
+            let scene = Scene {
+                method,
+                ..Scene::default()
+            };
+            let outcome = scene.run();
+            let Some(distances) = &outcome.score_distances else {
+                continue;
+            };
+            let (Ballots::Marks(ballots) | Ballots::Scores(ballots)) = &outcome.ballots else {
+                panic!("{method:?} has no scores");
+            };
+            for ((ivtr, ifac), &score) in ballots.indexed_iter() {
+                let [vx, vy] = outcome.voter_positions[ivtr];
+                let [cx, cy] = scene.factions[ifac].candidate;
+                let distance = (vx - cx).hypot(vy - cy);
+                let rings = distances.row(ivtr);
+                let inside = rings.iter().filter(|&&d| distance <= d).count();
+                assert_eq!(inside as i32, score, "{method:?}, voter {ivtr}");
             }
         }
     }

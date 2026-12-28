@@ -6,8 +6,9 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
 use mcelect::methods::Ballots;
+use ndarray::ArrayView1;
 
-use crate::scene::{MethodChoice, Outcome, Scene};
+use crate::scene::{Outcome, Scene};
 use crate::symbols::{self, ARROW_LENGTH, CANDIDATE_RADIUS, COLORS, arrowhead, candidate};
 use crate::voter_tables::{Hover, Place, utility_text};
 use crate::yee::{self, YeeTarget};
@@ -73,10 +74,14 @@ pub fn issue_space(
         }
         let highlighted = hover.or(canvas_hover).map(|h| h.voter);
         // Beneath the dots.
-        if let Some(ivtr) = highlighted
-            && is_ranking(scene.method, &outcome.ballots)
-        {
-            rank_rings(&painter, &view, scene, outcome.voter_positions[ivtr]);
+        if let Some(ivtr) = highlighted {
+            let voter = outcome.voter_positions[ivtr];
+            if let Some(distances) = &outcome.score_distances {
+                score_rings(ui, &painter, &view, voter, distances.row(ivtr));
+            } else if !matches!(outcome.ballots, Ballots::Marks(_)) {
+                // Borda's points say no more than a ranking does.
+                rank_rings(&painter, &view, scene, voter);
+            }
         }
         for (ivtr, &pos) in outcome.voter_positions.iter().enumerate() {
             let color = ui.visuals().text_color();
@@ -85,7 +90,7 @@ pub fn issue_space(
         }
         if let Some(ivtr) = highlighted {
             let pos = view.to_screen(outcome.voter_positions[ivtr]);
-            let votes = vote_lines(scene.method, outcome, ivtr);
+            let votes = vote_lines(outcome, ivtr);
             for (ifac, &votes) in votes.iter().enumerate() {
                 let target = view.to_screen(scene.factions[ifac].candidate);
                 parallel_lines(&painter, pos, target, votes, COLORS[ifac]);
@@ -143,12 +148,6 @@ pub fn issue_space(
     canvas_hover
 }
 
-/// Whether a method's ballots say no more than each voter's order of
-/// preference. Borda's points do, though they're scores.
-fn is_ranking(method: MethodChoice, ballots: &Ballots) -> bool {
-    method == MethodChoice::Borda || matches!(ballots, Ballots::Ranked(_))
-}
-
 /// A ring around the voter at `voter` through each candidate, in its color:
 /// the innermost is the voter's first choice, the next their second, and so on.
 fn rank_rings(painter: &egui::Painter, view: &View, scene: &Scene, voter: [f64; 2]) {
@@ -159,17 +158,30 @@ fn rank_rings(painter: &egui::Painter, view: &View, scene: &Scene, voter: [f64; 
     }
 }
 
-/// How many lines to draw from voter `ivtr` to each candidate: one per vote,
-/// or none where rings show the ballot. A scored ballot gets one line, to the
-/// voter's favorite.
-fn vote_lines(method: MethodChoice, outcome: &Outcome, ivtr: usize) -> Vec<i32> {
-    let mut lines = vec![0; outcome.standings.len()];
-    if let Ballots::Marks(marks) = &outcome.ballots {
-        lines = marks.row(ivtr).to_vec();
-    } else if !is_ranking(method, &outcome.ballots) {
-        lines[outcome.rankings[ivtr][0]] = 1;
+/// Gray rings around the voter at `voter`, one at each of the `distances`
+/// where the score they give drops by one.
+fn score_rings(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    view: &View,
+    voter: [f64; 2],
+    distances: ArrayView1<f64>,
+) {
+    let stroke = Stroke::new(1.0, ui.visuals().text_color());
+    // A voter just as far from every candidate has none, given as infinite.
+    for distance in distances.iter().filter(|d| d.is_finite()) {
+        let radius = (distance * view.half) as f32;
+        painter.circle_stroke(view.to_screen(voter), radius, stroke);
     }
-    lines
+}
+
+/// How many lines to draw from voter `ivtr` to each candidate: one per vote,
+/// and none for ballots that only rings show.
+fn vote_lines(outcome: &Outcome, ivtr: usize) -> Vec<i32> {
+    match &outcome.ballots {
+        Ballots::Marks(marks) => marks.row(ivtr).to_vec(),
+        Ballots::Ranked(_) | Ballots::Scores(_) => vec![0; outcome.standings.len()],
+    }
 }
 
 /// `count` lines side by side, centered on the line between two points.
