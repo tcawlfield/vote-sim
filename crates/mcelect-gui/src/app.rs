@@ -102,6 +102,10 @@ impl eframe::App for App {
             .resizable(false)
             .default_size(CONTROLS_WIDTH)
             .show(ui, |ui| {
+                // First, at the bottom, so the controls get the height left.
+                egui::Panel::bottom("about")
+                    .resizable(false)
+                    .show(ui, controls::about);
                 let status = self.yee.as_ref().map(|(map, _)| yee_status(map));
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     controls::show(

@@ -23,6 +23,7 @@ const NEW_FACTION_SPOTS: [[f64; 2]; MAX_CANDIDATES] = [
 /// The width of the column of names, the same in every section so that the
 /// sliders line up.
 const NAME_WIDTH: f32 = 84.0;
+const SOURCE_URL: &str = "https://github.com/tcawlfield/vote-sim";
 
 /// Show every control. `yee_status` is how far the Yee map has got, if there
 /// is one.
@@ -33,6 +34,8 @@ pub fn show(
     yee_status: Option<String>,
     show_utilities: &mut bool,
 ) {
+    ui.label("See how voting methods turn the same voters into different winners.");
+    ui.separator();
     section(ui, "Election", |ui| election(ui, scene));
     ui.separator();
     section(ui, "Voters", |ui| voters(ui, scene));
@@ -47,6 +50,14 @@ pub fn show(
     if let Some(status) = yee_status {
         ui.weak(status);
     }
+}
+
+/// What this is and where it comes from.
+pub fn about(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.weak(concat!("mcelect ", env!("CARGO_PKG_VERSION")));
+        ui.add(egui::Hyperlink::from_label_and_url("Source", SOURCE_URL).open_in_new_tab(true));
+    });
 }
 
 /// A heading and a two-column grid for `rows` to fill.
