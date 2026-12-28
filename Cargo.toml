@@ -7,6 +7,6 @@ members = ["crates/*"]
 default-members = ["crates/mcelect", "crates/mcelect-cli"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 authors = ["Topher Cawlfield <tcawlfield@gmail.com>"]
 edition = "2024"
