@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Shape, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 
 use mcelect::methods::{Lock, Round};
+use ndarray::Array2;
 
 use crate::scene::{MethodChoice, Outcome};
 use crate::symbols::{ARROW_LENGTH, CANDIDATE_RADIUS, COLORS, arrowhead, candidate, chip};
@@ -129,7 +130,8 @@ fn round_cell(
 }
 
 /// The head-to-head counts: how many voters prefer each row's candidate to
-/// each column's. The hovered voter's ballot adds one to every outlined cell.
+/// each column's, with the margin in a cell's tooltip. The hovered voter's
+/// ballot adds one to every outlined cell.
 /// STAR highlights its runoff; Minimax adds each candidate's worst margin and
 /// marks where it comes from.
 fn pairwise_table(
@@ -194,7 +196,7 @@ fn pairwise_table(
                                 ui.label(chip(i));
                             });
                             for j in 0..ncand {
-                                row.col(|ui| {
+                                let (_, cell) = row.col(|ui| {
                                     if i == j {
                                         ui.painter().rect_filled(
                                             ui.max_rect(),
@@ -223,8 +225,17 @@ fn pairwise_table(
                                     {
                                         outline(ui);
                                     }
-                                    ui.centered_and_justified(|ui| ui.label(text));
+                                    // Selectable text would take the pointer
+                                    // from the cell.
+                                    let label = egui::Label::new(text).selectable(false);
+                                    ui.centered_and_justified(|ui| ui.add(label));
                                 });
+                                // Right away: `on_hover_ui` would wait for the
+                                // pointer to be perfectly still for a while.
+                                if i != j && cell.hovered() {
+                                    egui::Tooltip::for_widget(&cell)
+                                        .show(|ui| matchup(ui, pairwise, i, j));
+                                }
                             }
                             if minimax {
                                 row.col(|ui| {
@@ -364,6 +375,18 @@ fn lock_graph(ui: &mut egui::Ui, outcome: &Outcome) {
     for (place, &(ifac, _)) in outcome.standings.iter().enumerate() {
         candidate(&painter, at_place(place), ifac, place == 0);
     }
+}
+
+/// Two candidates' votes against each other, and the first one's margin.
+fn matchup(ui: &mut egui::Ui, pairwise: &Array2<i32>, i: usize, j: usize) {
+    let (votes, against) = (pairwise[(i, j)], pairwise[(j, i)]);
+    ui.horizontal(|ui| {
+        ui.label(chip(i));
+        ui.label(format!("{votes}"));
+        ui.label(chip(j));
+        ui.label(format!("{against}"));
+        ui.label(format!("margin {:+}", votes - against));
+    });
 }
 
 /// Outline the cell being drawn: it holds the hovered voter's ballot.
