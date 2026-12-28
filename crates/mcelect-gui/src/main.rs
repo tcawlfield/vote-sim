@@ -7,6 +7,7 @@
 
 mod app;
 mod canvas;
+mod controls;
 mod counts;
 mod scene;
 mod symbols;
@@ -16,7 +17,7 @@ mod yee;
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1100.0, 720.0]),
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1360.0, 720.0]),
         ..Default::default()
     };
     eframe::run_native(

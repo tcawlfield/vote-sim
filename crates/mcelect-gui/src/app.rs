@@ -1,30 +1,23 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-//! The egui front end: controls on top, results and ballots on the right, the
-//! issue space in the middle. The election is re-run every frame; even at 200
+//! The egui front end: controls on the left, results and ballots on the
+//! right, the issue space in the middle. The election is re-run every frame; even at 200
 //! voters that's far cheaper than the drawing. A Yee map takes thousands, so
 //! it may be filled in over several frames.
 
-use eframe::egui::{self, Atoms, Color32, ColorImage, IntoAtoms, TextureHandle, TextureOptions};
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 
 use crate::canvas::issue_space;
+use crate::controls;
 use crate::counts;
-use crate::scene::{Faction, MAX_VOTERS, MethodChoice, Outcome, Scene};
-use crate::symbols::{self, COLORS, MAX_CANDIDATES, NAMES, chip};
+use crate::scene::{Outcome, Scene};
+use crate::symbols::{COLORS, chip};
 use crate::voter_tables::{Hover, ballot_table, utility_window};
 use crate::yee::{self, YeeMap, YeeTarget};
 
-/// Where a new candidate (and its faction's center) goes when one is added.
-const NEW_FACTION_SPOTS: [[f64; 2]; MAX_CANDIDATES] = [
-    [-0.5, 0.2],
-    [0.1, -0.1],
-    [0.6, 0.4],
-    [-0.3, -0.6],
-    [0.5, -0.5],
-    [0.0, 0.7],
-];
-
+/// The width of the controls' panel, on the left.
+const CONTROLS_WIDTH: f32 = 268.0;
 /// How long each frame may spend filling in a Yee map.
 const YEE_BUDGET: web_time::Duration = web_time::Duration::from_millis(12);
 /// How strongly a Yee map colors the space behind the dots.
@@ -96,16 +89,7 @@ fn yee_image(map: &YeeMap) -> ColorImage {
     image
 }
 
-/// A Yee map choice as its menu shows it.
-fn yee_label(target: Option<YeeTarget>) -> Atoms<'static> {
-    match target {
-        None => "Off".into_atoms(),
-        Some(YeeTarget::Voters(ifac)) => (symbols::atom(ifac), "voters").into_atoms(),
-        Some(YeeTarget::Candidate(ifac)) => format!("Candidate {}", NAMES[ifac]).into_atoms(),
-    }
-}
-
-/// How far the Yee map has got, for showing beside its menu.
+/// How far the Yee map has got, for showing below its menu.
 fn yee_status(map: &YeeMap) -> String {
     let state = if map.is_done() { "" } else { ", computing..." };
     format!("{} elections{state}", map.elections())
@@ -114,24 +98,27 @@ fn yee_status(map: &YeeMap) -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let before = self.scene.clone();
-        egui::Panel::top("controls").show(ui, |ui| {
-            let status = self.yee.as_ref().map(|(map, _)| yee_status(map));
-            controls(
-                ui,
-                &mut self.scene,
-                &mut self.yee_target,
-                status,
-                &mut self.show_utilities,
-            );
-        });
+        egui::Panel::left("controls")
+            .resizable(false)
+            .default_size(CONTROLS_WIDTH)
+            .show(ui, |ui| {
+                let status = self.yee.as_ref().map(|(map, _)| yee_status(map));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    controls::show(
+                        ui,
+                        &mut self.scene,
+                        &mut self.yee_target,
+                        status,
+                        &mut self.show_utilities,
+                    );
+                });
+            });
 
         let outcome = self.scene.can_run().then(|| self.scene.run());
         let mut hover = None;
         egui::Panel::right("results")
             .default_size(380.0)
             .show(ui, |ui| {
-                factions_editor(ui, &mut self.scene);
-                ui.separator();
                 match &outcome {
                     Some(outcome) => {
                         results(ui, outcome);
@@ -189,84 +176,6 @@ impl eframe::App for App {
         }
         self.hover = hover;
     }
-}
-
-fn controls(
-    ui: &mut egui::Ui,
-    scene: &mut Scene,
-    yee_target: &mut Option<YeeTarget>,
-    yee_status: Option<String>,
-    show_utilities: &mut bool,
-) {
-    ui.horizontal_wrapped(|ui| {
-        egui::ComboBox::from_label("Method")
-            .selected_text(scene.method.label())
-            .show_ui(ui, |ui| {
-                for method in MethodChoice::ALL {
-                    ui.selectable_value(&mut scene.method, method, method.label());
-                }
-            });
-        ui.separator();
-
-        let mut ncand = scene.factions.len();
-        ui.add(egui::Slider::new(&mut ncand, 2..=MAX_CANDIDATES).text("candidates"));
-        scene.factions.truncate(ncand);
-        while scene.factions.len() < ncand {
-            let spot = NEW_FACTION_SPOTS[scene.factions.len()];
-            scene.factions.push(Faction {
-                candidate: spot,
-                voter_center: spot,
-                popularity: 0.0,
-            });
-        }
-        ui.separator();
-
-        ui.add(
-            egui::Slider::new(&mut scene.nvtr, 2..=MAX_VOTERS)
-                .logarithmic(true)
-                .text("voters"),
-        );
-        ui.add(egui::Slider::new(&mut scene.voter_spread, 0.0..=0.8).text("spread"));
-        ui.checkbox(&mut scene.symmetric_voters, "symmetric");
-        if ui.button("New voters").clicked() {
-            scene.seed += 1;
-        }
-        ui.separator();
-
-        let choices = YeeTarget::choices(scene);
-        *yee_target = yee_target.filter(|target| choices.contains(target));
-        egui::ComboBox::from_label("Yee map")
-            .selected_text(yee_label(*yee_target))
-            .show_ui(ui, |ui| {
-                for choice in std::iter::once(None).chain(choices.into_iter().map(Some)) {
-                    ui.selectable_value(yee_target, choice, yee_label(choice));
-                }
-            })
-            .response
-            .on_hover_text(
-                "Color the space by who would win if this moved there, \
-                 everything else staying put.",
-            );
-        if let Some(status) = yee_status {
-            ui.weak(status);
-        }
-        ui.separator();
-
-        ui.checkbox(show_utilities, "Utilities")
-            .on_hover_text("Show how much each voter likes each candidate.");
-    });
-}
-
-fn factions_editor(ui: &mut egui::Ui, scene: &mut Scene) {
-    ui.heading("Voter factions");
-    ui.label("Drag a faction's center (a ringed symbol) or a candidate (a letter).");
-    egui::Grid::new("factions").show(ui, |ui| {
-        for (ifac, faction) in scene.factions.iter_mut().enumerate() {
-            symbols::show(ui, ifac);
-            ui.add(egui::Slider::new(&mut faction.popularity, 0.0..=3.0).text("popularity"));
-            ui.end_row();
-        }
-    });
 }
 
 fn results(ui: &mut egui::Ui, outcome: &Outcome) {

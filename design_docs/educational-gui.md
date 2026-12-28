@@ -164,8 +164,8 @@ per method, and the "behind the scenes" view.
   are stable; tie regions may look speckled. Explain in a tooltip?
 - **Strategic methods** need a poll: run the honest pre-poll on the same
   layout, as the runner does.
-- **Layout**: space on the left; ballots above the explanation on the right;
-  method picker on top. Plan for at least 900 px of height. A phone in
+- **Layout**: controls on the left, the space in the middle, ballots above the
+  explanation on the right. Plan for at least 900 px of height. A phone in
   landscape might want three columns: space, ballots, explanation.
 - Should the GUI ever run many trials (VSE for a configuration)? That would
   mean exposing `TrialRunner` outside `batch`.
