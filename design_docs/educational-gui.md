@@ -1,6 +1,6 @@
 # Educational GUI
 
-Status: in progress. Steps 1–6 done, but for the score rings in step 4.
+Status: in progress. Steps 1–6 done.
 
 ## Goals
 
@@ -138,7 +138,8 @@ per method, and the "behind the scenes" view.
        voter, the lowest utility that earns each score above 0. In utilities,
        not distances, so mcelect needn't know about the canvas. A property
        test: the thresholds reproduce every ballot, honest or strategic.
-     - [ ] Those thresholds as thin gray rings between candidates.
+     - [x] Those thresholds as thin gray rings between candidates, one for
+       Approval and five for 0-5 Range and STAR.
 5. [x] Yee regions for a selected faction or candidate (`yee.rs`): the
    "Yee map" menu picks a faction's voter center or a candidate, and each
    point of a 257 × 257 lattice is colored by who would win if it moved
