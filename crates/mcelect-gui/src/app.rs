@@ -13,7 +13,7 @@ use eframe::egui::{
     self, Align, Atoms, Color32, ColorImage, IntoAtoms, Pos2, Rect, RichText, Sense, Stroke,
     TextureHandle, TextureOptions, Vec2,
 };
-use egui_extras::{Column, TableBuilder};
+use egui_extras::{Column, TableBuilder, TableRow};
 
 use mcelect::methods::{Ballots, Lock, Round};
 
@@ -59,12 +59,20 @@ const YEE_BUDGET: web_time::Duration = web_time::Duration::from_millis(12);
 /// How strongly a Yee map colors the space behind the dots.
 const YEE_OPACITY: f32 = 0.3;
 
-/// A voter under the pointer, on the canvas or in the ballot table.
+/// A voter under the pointer. Tables other than the one it's `over` scroll to
+/// it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Hover {
     voter: usize,
-    /// Hovered on the canvas, so the table should scroll to it.
-    from_canvas: bool,
+    over: Place,
+}
+
+/// Where voters can be hovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Canvas,
+    Ballots,
+    Utilities,
 }
 
 pub struct App {
@@ -74,6 +82,8 @@ pub struct App {
     yee_target: Option<YeeTarget>,
     /// The latest map, possibly unfinished, and its picture.
     yee: Option<(YeeMap, TextureHandle)>,
+    /// Whether the utility matrix's window is open.
+    show_utilities: bool,
 }
 
 impl App {
@@ -83,6 +93,7 @@ impl App {
             hover: None,
             yee_target: None,
             yee: None,
+            show_utilities: false,
         }
     }
 
@@ -150,7 +161,13 @@ impl eframe::App for App {
         let before = self.scene.clone();
         egui::Panel::top("controls").show(ui, |ui| {
             let status = self.yee.as_ref().map(|(map, _)| yee_status(map));
-            controls(ui, &mut self.scene, &mut self.yee_target, status);
+            controls(
+                ui,
+                &mut self.scene,
+                &mut self.yee_target,
+                status,
+                &mut self.show_utilities,
+            );
         });
 
         let outcome = self.scene.can_run().then(|| self.scene.run());
@@ -194,10 +211,22 @@ impl eframe::App for App {
                     }
                 }
             });
+        // Before the canvas, so that it knows of a voter hovered here.
+        if let Some(outcome) = &outcome {
+            let open = &mut self.show_utilities;
+            hover = hover.or(utility_window(ui.ctx(), open, outcome, self.hover));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let texture = self.yee.as_ref().map(|(_, texture)| texture);
             let yee = self.yee_target.zip(texture);
-            let canvas_hover = issue_space(ui, &mut self.scene, outcome.as_ref(), hover, yee);
+            let canvas_hover = issue_space(
+                ui,
+                &mut self.scene,
+                outcome.as_ref(),
+                hover,
+                yee,
+                self.show_utilities,
+            );
             hover = hover.or(canvas_hover);
         });
 
@@ -216,6 +245,7 @@ fn controls(
     scene: &mut Scene,
     yee_target: &mut Option<YeeTarget>,
     yee_status: Option<String>,
+    show_utilities: &mut bool,
 ) {
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_label("Method")
@@ -269,6 +299,10 @@ fn controls(
         if let Some(status) = yee_status {
             ui.weak(status);
         }
+        ui.separator();
+
+        ui.checkbox(show_utilities, "Utilities")
+            .on_hover_text("Show how much each voter likes each candidate.");
     });
 }
 
@@ -329,8 +363,7 @@ fn ballot_caption(method: MethodChoice) -> &'static str {
     }
 }
 
-/// The ballot table, highlighting (and, for a canvas hover, scrolling to) the
-/// hovered voter, with any totals in a footer underneath. Returns the voter
+/// The ballot table, with any totals in a footer underneath. Returns the voter
 /// whose row the pointer is over.
 fn ballot_table(
     ui: &mut egui::Ui,
@@ -346,7 +379,7 @@ fn ballot_table(
     let below = if outcome.totals.is_some() { 3.0 } else { 1.5 } * ROW_HEIGHT;
     let scroll_height = ui.available_height() - below;
 
-    let mut table = ballot_columns(
+    let table = ballot_columns(
         TableBuilder::new(ui).id_salt("ballots"),
         ncand,
         by_candidate,
@@ -355,16 +388,9 @@ fn ballot_table(
     .sense(Sense::hover())
     .min_scrolled_height(3.0 * ROW_HEIGHT)
     .max_scroll_height(scroll_height);
-    if let Some(Hover {
-        voter,
-        from_canvas: true,
-    }) = hover
-    {
-        table = table.scroll_to_row(voter, Some(Align::Center));
-    }
 
     let mut row_hover = None;
-    table
+    scroll_to_hover(table, hover, Place::Ballots)
         .header(ROW_HEIGHT, |mut header| {
             header.col(|ui| {
                 ui.strong("Voter");
@@ -387,14 +413,7 @@ fn ballot_table(
         .body(|body| {
             body.rows(ROW_HEIGHT, outcome.voter_factions.len(), |mut row| {
                 let ivtr = row.index();
-                row.set_selected(hover.is_some_and(|h| h.voter == ivtr));
-                row.col(|ui| {
-                    ui.label(format!("{}", ivtr + 1));
-                });
-                row.col(|ui| {
-                    let ifac = outcome.voter_factions[ivtr];
-                    ui.centered_and_justified(|ui| symbols::show(ui, ifac));
-                });
+                voter_cells(&mut row, outcome, hover);
                 match &outcome.ballots {
                     Ballots::Ranked(ranks) => {
                         row.col(|ui| {
@@ -421,7 +440,7 @@ fn ballot_table(
                 if row.response().hovered() {
                     row_hover = Some(Hover {
                         voter: ivtr,
-                        from_canvas: false,
+                        over: Place::Ballots,
                     });
                 }
             });
@@ -455,6 +474,107 @@ fn ballot_table(
             });
     }
     row_hover
+}
+
+/// Scroll a table of voters to the hovered one, unless it's this table the
+/// pointer is over.
+fn scroll_to_hover(table: TableBuilder<'_>, hover: Option<Hover>, own: Place) -> TableBuilder<'_> {
+    match hover {
+        Some(Hover { voter, over }) if over != own => {
+            table.scroll_to_row(voter, Some(Align::Center))
+        }
+        _ => table,
+    }
+}
+
+/// The first two cells of a voter's row, their number and faction. Highlights
+/// the row if the voter is hovered.
+fn voter_cells(row: &mut TableRow<'_, '_>, outcome: &Outcome, hover: Option<Hover>) {
+    let ivtr = row.index();
+    row.set_selected(hover.is_some_and(|h| h.voter == ivtr));
+    row.col(|ui| {
+        ui.label(format!("{}", ivtr + 1));
+    });
+    row.col(|ui| {
+        let ifac = outcome.voter_factions[ivtr];
+        ui.centered_and_justified(|ui| symbols::show(ui, ifac));
+    });
+}
+
+/// A floating window with the utility matrix, a row per voter. Each cell is
+/// tinted by where it falls between the voter's least and most liked
+/// candidates, as Range scores them. Returns the
+/// voter whose row the pointer is over.
+fn utility_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    outcome: &Outcome,
+    hover: Option<Hover>,
+) -> Option<Hover> {
+    let ncand = outcome.standings.len();
+    let mut row_hover = None;
+    egui::Window::new("Utilities")
+        .open(open)
+        .default_pos([24.0, 400.0])
+        .default_size([300.0, 260.0])
+        .show(ctx, |ui| {
+            ui.label(
+                "How much each voter likes each candidate: minus the distance \
+                 between them. The stronger the color, the closer to the voter's \
+                 favorite. Each row becomes a ballot.",
+            );
+            let table = TableBuilder::new(ui)
+                .id_salt("utilities")
+                .striped(true)
+                .sense(Sense::hover())
+                .auto_shrink([true, false])
+                .columns(Column::exact(LABEL_WIDTH), 2 + ncand);
+            scroll_to_hover(table, hover, Place::Utilities)
+                .header(ROW_HEIGHT, |mut header| {
+                    header.col(|ui| {
+                        ui.strong("Voter");
+                    });
+                    header.col(|ui| {
+                        ui.strong("Faction");
+                    });
+                    for ifac in 0..ncand {
+                        header.col(|ui| {
+                            ui.centered_and_justified(|ui| ui.label(chip(ifac)));
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(ROW_HEIGHT, outcome.voter_factions.len(), |mut row| {
+                        voter_cells(&mut row, outcome, hover);
+                        let voter = row.index();
+                        let utilities = outcome.utilities.row(voter);
+                        let least = utilities.iter().copied().fold(f64::INFINITY, f64::min);
+                        let most = utilities.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        for (ifac, &utility) in utilities.iter().enumerate() {
+                            // No tint if the voter likes everyone equally.
+                            let range = (most - least).max(f64::MIN_POSITIVE);
+                            let liking = (utility - least) / range;
+                            row.col(|ui| {
+                                let tint = COLORS[ifac].gamma_multiply(0.7 * liking as f32);
+                                ui.painter().rect_filled(ui.max_rect(), 0.0, tint);
+                                ui.centered_and_justified(|ui| ui.strong(utility_text(utility)));
+                            });
+                        }
+                        if row.response().hovered() {
+                            row_hover = Some(Hover {
+                                voter,
+                                over: Place::Utilities,
+                            });
+                        }
+                    });
+                });
+        });
+    row_hover
+}
+
+/// A utility as the matrix and the canvas both show it.
+fn utility_text(utility: f64) -> String {
+    format!("{utility:.2}")
 }
 
 /// An elimination count, a row per round: each candidate's votes, blank once
@@ -763,13 +883,15 @@ fn mark(ui: &mut egui::Ui, method: MethodChoice, votes: i32) {
 
 /// Draw the issue space and handle dragging. `hover` is a voter hovered in the
 /// table; returns the voter hovered here, if any. `yee` is a map to show
-/// behind it all, and what the map moves.
+/// behind it all, and what the map moves. With `show_utilities`, the hovered
+/// voter's lines go to every candidate, each with its utility.
 fn issue_space(
     ui: &mut egui::Ui,
     scene: &mut Scene,
     outcome: Option<&Outcome>,
     hover: Option<Hover>,
     yee: Option<(YeeTarget, &TextureHandle)>,
+    show_utilities: bool,
 ) -> Option<Hover> {
     let side = ui.available_size().min_elem();
     let (response, painter) = ui.allocate_painter(Vec2::splat(side), Sense::hover());
@@ -810,7 +932,7 @@ fn issue_space(
         if let Some(pointer) = response.hover_pos() {
             canvas_hover = nearest_voter(&view, outcome, pointer).map(|voter| Hover {
                 voter,
-                from_canvas: true,
+                over: Place::Canvas,
             });
         }
         let highlighted = hover.or(canvas_hover).map(|h| h.voter);
@@ -835,6 +957,18 @@ fn issue_space(
             for ifac in marked {
                 let target = view.to_screen(scene.factions[ifac].candidate);
                 painter.line_segment([pos, target], Stroke::new(1.5, COLORS[ifac]));
+            }
+            if show_utilities {
+                for (ifac, &utility) in outcome.utilities.row(ivtr).iter().enumerate() {
+                    let target = view.to_screen(scene.factions[ifac].candidate);
+                    painter.line_segment([pos, target], Stroke::new(1.0, COLORS[ifac]));
+                    let font = egui::FontId::proportional(12.0);
+                    let color = ui.visuals().strong_text_color();
+                    let text = painter.layout_no_wrap(utility_text(utility), font, color);
+                    let rect = Rect::from_center_size(pos.lerp(target, 0.5), text.size());
+                    painter.rect_filled(rect.expand(2.0), 3.0, ui.visuals().extreme_bg_color);
+                    painter.galley(rect.min, text, color);
+                }
             }
             let color = ui.visuals().strong_text_color();
             painter.circle(

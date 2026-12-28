@@ -116,6 +116,9 @@ pub struct Scene {
 pub struct Outcome {
     pub voter_positions: Vec<[f64; 2]>,
     pub voter_factions: Vec<usize>,
+    /// `[(ivtr, ifac)]` is how much a voter likes a candidate: minus the
+    /// distance between them.
+    pub utilities: Array2<f64>,
     /// Each voter's honest preference order, best first.
     pub rankings: Vec<Vec<usize>>,
     /// Every voter's ballot as the method read it.
@@ -246,18 +249,10 @@ impl Scene {
             .iter()
             .map(|r| (faction_of[r.cand], r.score))
             .collect();
-        // Move every candidate's column to its faction's.
-        let columns_by_faction = |by_cand: Array2<i32>| {
-            let mut table = Array2::zeros(by_cand.dim());
-            for (icand, column) in by_cand.columns().into_iter().enumerate() {
-                table.column_mut(faction_of[icand]).assign(&column);
-            }
-            table
-        };
         let ballots = match explanation.ballots {
             Ballots::Ranked(ranks) => Ballots::Ranked(ranks.mapv(|icand| faction_of[icand])),
-            Ballots::Marks(marks) => Ballots::Marks(columns_by_faction(marks)),
-            Ballots::Scores(scores) => Ballots::Scores(columns_by_faction(scores)),
+            Ballots::Marks(marks) => Ballots::Marks(columns_by_faction(&marks, faction_of)),
+            Ballots::Scores(scores) => Ballots::Scores(columns_by_faction(&scores, faction_of)),
         };
         let totals = explanation
             .totals
@@ -294,6 +289,7 @@ impl Scene {
         Outcome {
             voter_positions,
             voter_factions: esim.voter_factions().to_vec(),
+            utilities: columns_by_faction(&sim.scores, faction_of),
             rankings,
             ballots,
             totals,
@@ -310,6 +306,15 @@ fn by_faction<T: Clone>(by_cand: &[T], faction_of: &[usize]) -> Vec<T> {
     let mut by_fac = by_cand.to_vec();
     for (icand, item) in by_cand.iter().enumerate() {
         by_fac[faction_of[icand]] = item.clone();
+    }
+    by_fac
+}
+
+/// A table with a column per candidate, rearranged to one per faction.
+fn columns_by_faction<T: Clone>(by_cand: &Array2<T>, faction_of: &[usize]) -> Array2<T> {
+    let mut by_fac = by_cand.clone();
+    for (icand, column) in by_cand.columns().into_iter().enumerate() {
+        by_fac.column_mut(faction_of[icand]).assign(&column);
     }
     by_fac
 }
@@ -372,6 +377,24 @@ mod tests {
                         .all(|(i, &t)| i == 2 || t < counts[2]),
                     "{method:?}, seed {seed}: {counts:?}"
                 );
+            }
+        }
+    }
+
+    /// The seeds deal the candidates to factions in different orders.
+    #[test]
+    fn utilities_are_minus_the_distance_to_each_candidate() {
+        for seed in 0..12 {
+            let scene = Scene {
+                seed,
+                ..Scene::default()
+            };
+            let outcome = scene.run();
+            for ((ivtr, ifac), &utility) in outcome.utilities.indexed_iter() {
+                let [vx, vy] = outcome.voter_positions[ivtr];
+                let [cx, cy] = scene.factions[ifac].candidate;
+                let distance = (vx - cx).hypot(vy - cy);
+                assert!((utility + distance).abs() < 1e-12, "seed {seed}");
             }
         }
     }
