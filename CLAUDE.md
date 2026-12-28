@@ -15,8 +15,10 @@ for concepts (considerations, utilities, VSE) and NOTES.md for naming and the to
   pydantic config models in `python/mcelect/config.py`.
 - `crates/mcelect-gui` — eframe/egui app for a single election on a 2-D `Electorate`,
   native or in the browser (WASM). `scene.rs` holds the model and its tests and
-  `yee.rs` the Yee maps (no egui); `app.rs` draws them, with `symbols.rs` for the voter
-  factions' symbols. See `design_docs/educational-gui.md`.
+  `yee.rs` the Yee maps (no egui). `app.rs` lays out the frame and has the controls;
+  `canvas.rs` draws the issue space, `voter_tables.rs` the ballots and utilities,
+  `counts.rs` how the winner is decided, and `symbols.rs` candidates and factions.
+  See `design_docs/educational-gui.md`.
 - `configs/` — example configs. The Python tests round-trip every one of them, so a new or
   changed config must stay valid.
 - `results/`, `study/` — analysis notebooks; not part of the build.
