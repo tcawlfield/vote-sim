@@ -9,8 +9,9 @@
 //! Candidates are colored letters and voter factions gray symbols, so as not to
 //! suggest that a faction's voters favor any one candidate.
 
+use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{
-    self, Align, Atoms, Color32, ColorImage, IntoAtoms, Pos2, Rect, RichText, Sense, Stroke,
+    self, Align, Atoms, Color32, ColorImage, IntoAtoms, Pos2, Rect, RichText, Sense, Shape, Stroke,
     TextureHandle, TextureOptions, Vec2,
 };
 use egui_extras::{Column, TableBuilder, TableRow};
@@ -54,6 +55,9 @@ const SILVER: Color32 = Color32::from_rgb(0xc0, 0xc0, 0xc0);
 const ELIMINATED: Color32 = Color32::from_rgb(0x8b, 0x1a, 0x1a);
 const CANDIDATE_RADIUS: f32 = 10.0;
 const CENTER_RADIUS: f32 = 9.0;
+/// Between neighbors in the Ranked Pairs graph, center to center.
+const GRAPH_SPACING: f32 = 40.0;
+const ARROW_LENGTH: f32 = 7.0;
 /// How long each frame may spend filling in a Yee map.
 const YEE_BUDGET: web_time::Duration = web_time::Duration::from_millis(12);
 /// How strongly a Yee map colors the space behind the dots.
@@ -796,7 +800,8 @@ fn pairwise_table(
 }
 
 /// Ranked Pairs' pairs, strongest first: each is locked in unless it's a tie
-/// or would close a cycle among those locked so far.
+/// or would close a cycle among those locked so far. Beside the list, the
+/// same pairs as a graph.
 fn lock_list(ui: &mut egui::Ui, outcome: &Outcome) {
     if outcome.locks.is_empty() {
         return;
@@ -806,35 +811,113 @@ fn lock_list(ui: &mut egui::Ui, outcome: &Outcome) {
         .show(ui, |ui| {
             ui.label(
                 "Each pair is locked in unless it's a tie or would close a cycle. \
-                 The winner is unbeaten among the locked pairs.",
+                 The winner is unbeaten among the locked pairs. Solid arrows \
+                 are locked in, dashed ones skipped.",
             );
-            egui::Grid::new("lock_grid").striped(true).show(ui, |ui| {
-                for &Lock {
-                    winner,
-                    loser,
-                    margin,
-                    locked,
-                } in &outcome.locks
-                {
-                    ui.horizontal(|ui| {
-                        ui.label(chip(winner));
-                        ui.label(">");
-                        ui.label(chip(loser));
-                    });
-                    ui.label(format!("by {margin}"));
-                    if locked {
-                        ui.label("locked");
-                    } else {
-                        let why = if margin == 0 { "tie" } else { "cycle" };
-                        ui.label(
-                            RichText::new(format!("skipped: {why}"))
-                                .color(ui.visuals().warn_fg_color),
-                        );
-                    }
-                    ui.end_row();
-                }
+            ui.horizontal_top(|ui| {
+                lock_grid(ui, outcome);
+                lock_graph(ui, outcome);
             });
         });
+}
+
+fn lock_grid(ui: &mut egui::Ui, outcome: &Outcome) {
+    egui::Grid::new("lock_grid").striped(true).show(ui, |ui| {
+        for &Lock {
+            winner,
+            loser,
+            margin,
+            locked,
+        } in &outcome.locks
+        {
+            ui.horizontal(|ui| {
+                ui.label(chip(winner));
+                ui.label(">");
+                ui.label(chip(loser));
+            });
+            ui.label(format!("by {margin}"));
+            if locked {
+                ui.label("locked");
+            } else {
+                let why = if margin == 0 { "tie" } else { "cycle" };
+                ui.label(RichText::new(why).color(ui.visuals().warn_fg_color));
+            }
+            ui.end_row();
+        }
+    });
+}
+
+/// Ranked Pairs' pairs as arrows from winner to loser, in the winner's color.
+/// The candidates stand in finishing order, so every locked pair points down;
+/// those go on the right. Skipped pairs go on the left, dashed: a cycle's
+/// points back up, and a tie has no arrowhead.
+fn lock_graph(ui: &mut egui::Ui, outcome: &Outcome) {
+    let place_of = |ifac: usize| {
+        let place = outcome.standings.iter().position(|s| s.0 == ifac);
+        place.expect("everyone has a place")
+    };
+    // Room for the longest arrow on either side, and for the winner's ring.
+    let margin = CANDIDATE_RADIUS + 6.0;
+    let width = |locked: bool| {
+        let side = outcome.locks.iter().filter(|lock| lock.locked == locked);
+        let nplaces = side.map(|lock| place_of(lock.winner).abs_diff(place_of(lock.loser)));
+        margin.max(14.0 * nplaces.max().unwrap_or(0) as f32 + 4.0)
+    };
+    let left = width(false);
+    let height = (outcome.standings.len() - 1) as f32 * GRAPH_SPACING + 2.0 * margin;
+    let size = Vec2::new(left + width(true), height);
+    let (response, painter) = ui.allocate_painter(size, Sense::hover());
+    let top = response.rect.left_top() + Vec2::new(left, margin);
+    let at_place = |place: usize| top + Vec2::new(0.0, place as f32 * GRAPH_SPACING);
+    // Where arrows meet a candidate: the winner's ring takes more room.
+    let edge = |place: usize| CANDIDATE_RADIUS + if place == 0 { 7.0 } else { 2.0 };
+
+    for lock in &outcome.locks {
+        let (from, to) = (place_of(lock.winner), place_of(lock.loser));
+        let side = if lock.locked { 1.0 } else { -1.0 };
+        let down = if from < to { 1.0 } else { -1.0 };
+        // Neighbors get a straight arrow. The further apart the places, the
+        // more sideways the arrow leaves and arrives, so that those meeting at
+        // a candidate spread out.
+        let nplaces = from.abs_diff(to) as f32;
+        let angle = match nplaces {
+            1.0 => 0.0,
+            n => (35.0 + 17.0 * (n - 2.0)).to_radians(),
+        };
+        let leave = Vec2::new(side * angle.sin(), down * angle.cos());
+        let arrive = Vec2::new(leave.x, -leave.y); // from the loser, outward
+        let handle = 0.34 * nplaces * GRAPH_SPACING;
+        let tie = lock.margin == 0;
+        let tip = at_place(to) + edge(to) * arrive;
+        let start = at_place(from) + edge(from) * leave;
+        let end = if tie {
+            tip
+        } else {
+            tip + ARROW_LENGTH * arrive
+        };
+        let points = [start, start + handle * leave, end + handle * arrive, end];
+
+        let color = COLORS[lock.winner];
+        let stroke = Stroke::new(2.0, color);
+        let curve =
+            CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke);
+        if lock.locked {
+            painter.add(curve);
+        } else {
+            painter.extend(Shape::dashed_line(
+                &curve.flatten(Some(0.1)),
+                stroke,
+                4.0,
+                3.0,
+            ));
+        }
+        if !tie {
+            arrowhead(&painter, end, -ARROW_LENGTH * arrive, color);
+        }
+    }
+    for (place, &(ifac, _)) in outcome.standings.iter().enumerate() {
+        candidate(&painter, at_place(place), ifac, place == 0);
+    }
 }
 
 /// Outline the cell being drawn: it holds the hovered voter's ballot.
@@ -992,18 +1075,8 @@ fn issue_space(
         }
     }
     for (ifac, faction) in scene.factions.iter().enumerate() {
-        let pos = view.to_screen(faction.candidate);
-        if outcome.is_some_and(|o| o.winner() == ifac) {
-            painter.circle_stroke(pos, CANDIDATE_RADIUS + 4.0, Stroke::new(3.0, Color32::GOLD));
-        }
-        painter.circle_filled(pos, CANDIDATE_RADIUS, COLORS[ifac]);
-        painter.text(
-            pos,
-            egui::Align2::CENTER_CENTER,
-            NAMES[ifac],
-            egui::FontId::proportional(13.0),
-            Color32::WHITE,
-        );
+        let wins = outcome.is_some_and(|o| o.winner() == ifac);
+        candidate(&painter, view.to_screen(faction.candidate), ifac, wins);
     }
     if let Some((target, _)) = yee {
         let (pos, radius) = match target {
@@ -1021,11 +1094,30 @@ fn issue_space(
 /// the Yee map is about moving what's there.
 fn move_arrows(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
     for out in [Vec2::UP, Vec2::DOWN, Vec2::LEFT, Vec2::RIGHT] {
-        let base = center + radius * out;
-        let side = 5.0 * out.rot90();
-        let corners = vec![base + side, base + 7.0 * out, base - side];
-        painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
+        arrowhead(painter, center + radius * out, ARROW_LENGTH * out, color);
     }
+}
+
+/// An arrowhead from the middle of its base to its tip, `length` away.
+fn arrowhead(painter: &egui::Painter, base: Pos2, length: Vec2, color: Color32) {
+    let side = 0.7 * length.rot90();
+    let corners = vec![base + side, base + length, base - side];
+    painter.add(Shape::convex_polygon(corners, color, Stroke::NONE));
+}
+
+/// A candidate's lettered dot, in a gold ring if they win.
+fn candidate(painter: &egui::Painter, pos: Pos2, ifac: usize, wins: bool) {
+    if wins {
+        painter.circle_stroke(pos, CANDIDATE_RADIUS + 4.0, Stroke::new(3.0, Color32::GOLD));
+    }
+    painter.circle_filled(pos, CANDIDATE_RADIUS, COLORS[ifac]);
+    painter.text(
+        pos,
+        egui::Align2::CENTER_CENTER,
+        NAMES[ifac],
+        egui::FontId::proportional(13.0),
+        Color32::WHITE,
+    );
 }
 
 /// Let the user drag `pos` around, keeping it in the unit square.

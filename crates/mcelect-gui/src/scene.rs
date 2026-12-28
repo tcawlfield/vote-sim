@@ -399,6 +399,37 @@ mod tests {
         }
     }
 
+    /// The Ranked Pairs graph lists candidates in finishing order and counts
+    /// on this for its arrows' directions.
+    #[test]
+    fn locked_pairs_point_down_the_standings_and_cycles_back_up() {
+        let mut ncycles = 0;
+        for seed in 0..300 {
+            let mut scene = Scene {
+                seed,
+                nvtr: 9,
+                method: MethodChoice::RankedPairs,
+                symmetric_voters: false,
+                ..Scene::default()
+            };
+            scene.factions.push(Faction {
+                candidate: [0.1, 0.3],
+                voter_center: [0.0, 0.0],
+                popularity: 0.0,
+            });
+            let outcome = scene.run();
+            let place = |ifac| outcome.standings.iter().position(|s| s.0 == ifac);
+            for lock in &outcome.locks {
+                let down = place(lock.winner) < place(lock.loser);
+                if lock.margin > 0 {
+                    assert_eq!(down, lock.locked, "seed {seed}: {lock:?}");
+                    ncycles += usize::from(!lock.locked);
+                }
+            }
+        }
+        assert!(ncycles > 0, "no cycles to test with");
+    }
+
     #[test]
     fn a_faction_with_no_popularity_has_no_voters() {
         let mut scene = Scene::default();
