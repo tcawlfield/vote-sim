@@ -2,6 +2,11 @@
 
 Here is (yet another) voting simulation.
 
+**[Try it in your browser](https://tcawlfield.github.io/vote-sim/)**: drag candidates
+and voters around, and see how each voting method picks its winner. That app
+(`crates/mcelect-gui`) shows one election at a time; the rest of this page is about
+simulating many.
+
 ## Design
 
 This simulation is driven by a config file, in either YAML or TOML (and JSON,
