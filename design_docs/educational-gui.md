@@ -124,9 +124,11 @@ per method, and the "behind the scenes" view.
      below the leader and elected a different winner in about 2% of random
      elections. Checked against an independent implementation on 40,000
      random elections.
-   - [ ] Later: a digraph for Ranked Pairs without a layout algorithm:
-     candidates in a column in finishing order, locked edges (all pointing
-     down) as solid arcs on one side, skipped ones dotted on the other.
+   - [x] A digraph for Ranked Pairs, beside its lock list, without a layout
+     algorithm: candidates in a column in finishing order, locked pairs as
+     solid arrows on the right, skipped ones dashed on the left. Locked pairs
+     all point down and skipped cycles back up (tested in `scene.rs`); ties
+     have no arrowhead.
    - [ ] Later: Range and STAR report each voter's score thresholds, drawn as
      circles around the hovered voter.
 5. [x] Yee regions for a selected faction or candidate (`yee.rs`): the
