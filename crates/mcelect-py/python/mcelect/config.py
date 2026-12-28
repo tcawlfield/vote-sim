@@ -326,7 +326,7 @@ class RangeVoting(_Variant):
     strat: Strategy
     nranks: int
     strategic_stretch_factor: float | None = None
-    """Rust default: 4.0. Affects strategic ballots only."""
+    """At least 1. Rust default: 4.0. Affects strategic ballots only."""
     colname: str | None = None
 
 
@@ -371,7 +371,7 @@ class STAR(_Variant):
     nranks: int | None = None
     """Rust default: 6."""
     strategic_stretch_factor: float | None = None
-    """Rust default: 4.0. Affects strategic ballots only."""
+    """At least 1. Rust default: 4.0. Affects strategic ballots only."""
     colname: str | None = None
 
 

@@ -397,6 +397,14 @@ mod tests {
                 "STAR needs nranks >= 2, not 0",
             ),
             (
+                r#"Range = { strat = "Strategic", nranks = 6, strategic_stretch_factor = 0.5 }"#,
+                "Range needs strategic_stretch_factor >= 1, not 0.5",
+            ),
+            (
+                r#"STAR = { strat = "Strategic", strategic_stretch_factor = nan }"#,
+                "STAR needs strategic_stretch_factor >= 1, not NaN",
+            ),
+            (
                 r#"Multivote = { strat = "Honest", votes = 0, spread_fact = 1.0 }"#,
                 "Multivote needs votes >= 1, not 0",
             ),
@@ -421,6 +429,7 @@ mod tests {
         let config = single_winner_with_methods(&[
             r#"Range = { strat = "Honest", nranks = 2 }"#,
             r#"STAR = { strat = "Honest", nranks = 2 }"#,
+            r#"STAR = { strat = "Strategic", strategic_stretch_factor = 1.0 }"#,
             r#"Multivote = { strat = "Honest", votes = 1, spread_fact = 1.0 }"#,
         ]);
         assert!(config.validate().is_ok());
