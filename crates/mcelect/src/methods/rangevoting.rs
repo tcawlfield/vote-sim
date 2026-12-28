@@ -18,6 +18,10 @@ use rand::rngs::StdRng;
 pub struct RangeVoting {
     pub strat: Strategy,
     pub nranks: i32,
+    /// How far strategic voters exaggerate, at least 1: they stretch their
+    /// scale by this much in between the two front-runners,
+    /// so their preferred leading candidate gets additional score separation.
+    /// 1.0 is the same as honest. Doesn't affect honest ballots.
     #[serde(default = "default_stretch")]
     strategic_stretch_factor: f64,
     /// Replaces the default output column name; see [`ColName`].
@@ -41,10 +45,17 @@ pub struct RangeVotingSim {
 
 impl RangeVoting {
     /// Check the parameters: a ballot needs at least two scores to choose
-    /// between (`fill_range_ballot` divides by `nranks - 1`).
+    /// between (`fill_range_ballot` divides by `nranks - 1`), and a stretch
+    /// below 1 would squeeze scores together, or even swap them.
     pub fn validate(&self) -> Result<(), String> {
         if self.nranks < 2 {
             return Err(format!("Range needs nranks >= 2, not {}", self.nranks));
+        }
+        if self.strategic_stretch_factor.is_nan() || self.strategic_stretch_factor < 1.0 {
+            return Err(format!(
+                "Range needs strategic_stretch_factor >= 1, not {}",
+                self.strategic_stretch_factor
+            ));
         }
         Ok(())
     }
@@ -183,9 +194,9 @@ fn strategic_break(vscores: &ArrayView1<f64>, poll: Option<&Standings>) -> f64 {
 }
 
 /// [`Explanation::thresholds`] for the ballots [`fill_scored_ballot`] fills:
-/// the utilities at which each voter's score goes up. Assumes that
-/// `stretch_factor` is at least 1; less would score some candidates below
-/// others the voter likes less.
+/// the utilities at which each voter's score goes up. Relies on
+/// `stretch_factor` being at least 1, as `validate` requires; less could score
+/// a candidate below another the voter likes less.
 pub(super) fn score_thresholds(
     strat: Strategy,
     nranks: i32,

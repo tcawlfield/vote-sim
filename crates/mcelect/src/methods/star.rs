@@ -20,6 +20,10 @@ pub struct STAR {
     pub strat: Strategy,
     #[serde(default = "default_ranks")]
     pub nranks: i32,
+    /// How far strategic voters exaggerate, at least 1: they stretch their
+    /// scale by this much in between the two front-runners,
+    /// so their preferred leading candidate gets additional score separation.
+    /// 1.0 is the same as honest. Doesn't affect honest ballots.
     #[serde(default = "default_stretch")]
     strategic_stretch_factor: f64,
     /// Replaces the default output column name; see [`ColName`].
@@ -47,10 +51,17 @@ pub struct STARSim {
 }
 
 impl STAR {
-    /// Check the parameters: like Range, a ballot needs at least two scores.
+    /// Check the parameters: like Range, a ballot needs at least two scores,
+    /// and the stretch factor must be at least 1.
     pub fn validate(&self) -> Result<(), String> {
         if self.nranks < 2 {
             return Err(format!("STAR needs nranks >= 2, not {}", self.nranks));
+        }
+        if self.strategic_stretch_factor.is_nan() || self.strategic_stretch_factor < 1.0 {
+            return Err(format!(
+                "STAR needs strategic_stretch_factor >= 1, not {}",
+                self.strategic_stretch_factor
+            ));
         }
         Ok(())
     }
