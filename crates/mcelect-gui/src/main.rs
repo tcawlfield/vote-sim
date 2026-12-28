@@ -6,8 +6,11 @@
 //! crate's directory).
 
 mod app;
+mod canvas;
+mod counts;
 mod scene;
 mod symbols;
+mod voter_tables;
 mod yee;
 
 #[cfg(not(target_arch = "wasm32"))]

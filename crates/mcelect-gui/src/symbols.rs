@@ -1,12 +1,31 @@
 // © Copyright 2026 Topher Cawlfield
 // SPDX-License-Identifier: Apache-2.0
 
-//! The voter factions' symbols. They're drawn rather than typed: egui's
-//! default fonts have them only between them, at different sizes and heights.
+//! How candidates and voter factions look, wherever they're shown.
+//!
+//! Candidates are colored letters and voter factions gray symbols, so as not to
+//! suggest that a faction's voters favor any one candidate. The symbols are
+//! drawn rather than typed: egui's default fonts have them only between them,
+//! at different sizes and heights.
 
 use std::f32::consts::TAU;
 
-use eframe::egui::{Atom, Color32, Painter, Pos2, Sense, Shape, Stroke, Ui, Vec2};
+use eframe::egui::{self, Atom, Color32, Painter, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2};
+
+/// One color and letter per candidate.
+pub const COLORS: [Color32; 6] = [
+    Color32::from_rgb(0x1f, 0x77, 0xb4),
+    Color32::from_rgb(0xd6, 0x27, 0x28),
+    Color32::from_rgb(0x2c, 0xa0, 0x2c),
+    Color32::from_rgb(0x94, 0x67, 0xbd),
+    Color32::from_rgb(0xff, 0x7f, 0x0e),
+    Color32::from_rgb(0x8c, 0x56, 0x4b),
+];
+
+pub const NAMES: [&str; 6] = ["A", "B", "C", "D", "E", "F"];
+pub const MAX_CANDIDATES: usize = COLORS.len();
+pub const CANDIDATE_RADIUS: f32 = 10.0;
+pub const ARROW_LENGTH: f32 = 7.0;
 
 /// Draw a faction's symbol: dot, triangle, square, diamond, star or x. The
 /// radius is the dot's; the others are sized to look about as big.
@@ -66,4 +85,34 @@ pub fn atom(ifac: usize) -> Atom<'static> {
         let color = args.fallback_text_color;
         paint(ui.painter(), ifac, args.rect.center(), TEXT_RADIUS, color);
     })
+}
+
+/// A candidate's letter on its color.
+pub fn chip(ifac: usize) -> RichText {
+    RichText::new(format!(" {} ", NAMES[ifac]))
+        .strong()
+        .color(Color32::WHITE)
+        .background_color(COLORS[ifac])
+}
+
+/// A candidate's lettered dot, in a gold ring if they win.
+pub fn candidate(painter: &egui::Painter, pos: Pos2, ifac: usize, wins: bool) {
+    if wins {
+        painter.circle_stroke(pos, CANDIDATE_RADIUS + 4.0, Stroke::new(3.0, Color32::GOLD));
+    }
+    painter.circle_filled(pos, CANDIDATE_RADIUS, COLORS[ifac]);
+    painter.text(
+        pos,
+        egui::Align2::CENTER_CENTER,
+        NAMES[ifac],
+        egui::FontId::proportional(13.0),
+        Color32::WHITE,
+    );
+}
+
+/// An arrowhead from the middle of its base to its tip, `length` away.
+pub fn arrowhead(painter: &egui::Painter, base: Pos2, length: Vec2, color: Color32) {
+    let side = 0.7 * length.rot90();
+    let corners = vec![base + side, base + length, base - side];
+    painter.add(Shape::convex_polygon(corners, color, Stroke::NONE));
 }
