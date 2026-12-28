@@ -24,6 +24,12 @@ pub struct Explanation {
     /// Each candidate's total over every ballot, for methods that add them
     /// up: the column sums of [`Ballots::Marks`] or [`Ballots::Scores`].
     pub totals: Option<Vec<i32>>,
+    /// `[(ivtr, s)]` is the lowest utility that earns a candidate a score of
+    /// `s + 1` from voter `ivtr`, for methods that score by utility (Range,
+    /// Approval, STAR). Never decreasing along a row; strategic voters can skip
+    /// scores, whose thresholds then equal the next one's. Infinite for a
+    /// voter who likes everyone equally, and so scores them all 0.
+    pub thresholds: Option<Array2<f64>>,
     /// The rounds of an elimination count (IRV, BTR-IRV), first to last;
     /// empty for other methods.
     pub rounds: Vec<Round>,
@@ -44,6 +50,7 @@ impl Explanation {
             standings,
             ballots,
             totals: None,
+            thresholds: None,
             rounds: Vec::new(),
             pairwise: None,
             locks: Vec::new(),

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ColName;
 use super::explain::by_voter;
-use super::rangevoting::fill_scored_ballot;
+use super::rangevoting::{fill_scored_ballot, score_thresholds};
 use super::results::{Standings, Strategy};
 use super::tallies::{Tallies, tally_votes, tie_rng};
 use super::{Ballots, Explanation, MethodSim};
@@ -148,8 +148,10 @@ impl MethodSim for STARSim {
                 ballot,
             );
         });
+        let thresholds = score_thresholds(p.strat, p.nranks, p.strategic_stretch_factor, sim, poll);
         Explanation {
             totals: Some(self.tallies.clone()),
+            thresholds: Some(thresholds),
             pairwise: Some(self.preference_matrix.clone()),
             ..Explanation::new(standings, Ballots::Scores(scores))
         }
