@@ -31,6 +31,13 @@ pub struct ExperimentResult {
     /// Candidate positions in faction-issue space in the same order, when the config
     /// has an electorate consideration (`ncand` rows of `dim` coordinates).
     pub electorate: Option<ElectorateInfo>,
+    /// Each faction's mean utility for each candidate, in increasing-regret
+    /// order (a row of `ncand` per faction): how well every possible winner
+    /// suits them. NaN for a faction with no voters this trial. Factions are
+    /// the Electorate's, or else an Irrational's camps. Only when there's more
+    /// than one; otherwise the column is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faction_utility: Option<Vec<Vec<f64>>>,
     /// Lower-triangular candidate/candidate utility covariance, reordered by
     /// increasing regret (row `i` has `i + 1` entries).
     pub cov_matrix: Vec<Vec<f64>>,
@@ -95,6 +102,13 @@ pub struct CommitteeResult {
     /// config has an Electorate consideration (`ncand` rows of `dim`
     /// coordinates).
     pub electorate: Option<ElectorateInfo>,
+    /// Each faction's mean utility for each candidate, in increasing-regret
+    /// order (a row of `ncand` per faction): how well every possible winner
+    /// suits them. NaN for a faction with no voters this trial. Factions are
+    /// the Electorate's, or else an Irrational's camps. Only when there's more
+    /// than one; otherwise the column is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faction_utility: Option<Vec<Vec<f64>>>,
     /// Lower-triangular candidate/candidate utility covariance, reordered by
     /// increasing regret (row `i` has `i + 1` entries).
     pub cov_matrix: Vec<Vec<f64>>,
