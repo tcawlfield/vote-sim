@@ -42,6 +42,10 @@ for concepts (considerations, utilities, VSE) and NOTES.md for naming and the to
   (equal weights), branch and bound in `OwaSearch` (non-increasing weights only; the
   bound relies on submodularity), or an exhaustive search. The `Harmonic` voting method
   reuses `OwaSearch` on ballots.
+- Factions belong to `Sim` (`factions`, `nfactions`): the `Electorate`'s if there is one,
+  else the first `Irrational`'s camps, else everyone in one. The `faction_utility` output
+  column has each one's mean utility per candidate, so that analysis can work out what a
+  faction gains from a change of winner. See `design_docs/strategic-voting.md`.
 - Sims allocate their buffers once, in `new_sim` or on the first trial when the size
   depends on the committee, and reuse them. This is a convention rather than a measured
   need, but keep buffers with the sim that uses them.

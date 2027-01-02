@@ -3,12 +3,14 @@
 ## To-Do
 
 * Voting educational GUI
-  * Publish to github pages, bump versions.
   * Add VSE and a bar: horizontal line from worst to best, tick marks at each end, tick mark at the average, and a yellow, thicker tick for the current winner.
     * Add "Show VSE" button
+    * Reality check: Do I really want this layer of complexity?
   * Strategic methods (but fix Borda to invert the total order beyond favorite): Range,
     Approval, Plurality, Borda
   * Add Explain Method button for longer method text. About a paragraph.
+  * Add a How to use this button (another popup) -- Explain dragging
+  * Allow click wherever we activate on hover for mobile
 
 * Strategic voting improvements
   * Use the full ranking for strategies. Fix Borda's strategy issue with rank_top_n at the same time.

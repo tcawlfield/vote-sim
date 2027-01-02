@@ -27,6 +27,13 @@ pub trait ConsiderationSim: fmt::Debug {
     fn get_dim(&self) -> usize;
     fn get_name(&self) -> String;
     fn push_posn_elements(&self, report: &mut dyn FnMut(f64, bool), final_candidates: &[usize]);
+
+    /// If this consideration divides the voters into factions, put each
+    /// voter's in `factions` and return how many factions there are. Otherwise
+    /// leave `factions` alone.
+    fn fill_factions(&self, _factions: &mut [usize]) -> Option<usize> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -103,6 +110,10 @@ impl ConsiderationSim for ConsiderationSimKind {
 
     fn push_posn_elements(&self, report: &mut dyn FnMut(f64, bool), final_candidates: &[usize]) {
         dispatch!(self, c => c.push_posn_elements(report, final_candidates))
+    }
+
+    fn fill_factions(&self, factions: &mut [usize]) -> Option<usize> {
+        dispatch!(self, c => c.fill_factions(factions))
     }
 }
 

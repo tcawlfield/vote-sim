@@ -351,6 +351,11 @@ impl ConsiderationSim for ElectorateSim {
             }
         }
     }
+
+    fn fill_factions(&self, factions: &mut [usize]) -> Option<usize> {
+        factions.copy_from_slice(&self.vtr_factions);
+        Some(self.factions.len())
+    }
 }
 
 impl ElectorateSim {

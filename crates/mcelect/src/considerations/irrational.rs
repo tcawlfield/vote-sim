@@ -126,6 +126,17 @@ impl ConsiderationSim for IrrationalSim {
             report(f64::NAN, true);
         }
     }
+
+    /// The camps, when there's more than one.
+    fn fill_factions(&self, factions: &mut [usize]) -> Option<usize> {
+        if !self.p.uses_camps() {
+            return None;
+        }
+        for (ivtr, faction) in factions.iter_mut().enumerate() {
+            *faction = ivtr % self.p.camps;
+        }
+        Some(self.p.camps)
+    }
 }
 
 #[cfg(test)]

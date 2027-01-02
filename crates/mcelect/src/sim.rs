@@ -17,6 +17,11 @@ pub struct Sim {
     pub cand_by_regret: Vec<usize>, // map from regret rank to icand
     pub regret_rank: Vec<usize>,    // map icand to regret-ranked pos'n
     pub in_smith_set: Vec<bool>,
+    /// Each voter's faction, from 0 to `nfactions - 1`.
+    pub factions: Vec<usize>,
+    /// How many factions the voters are divided into: 1 when no consideration
+    /// divides them. A faction can have no voters in some elections.
+    pub nfactions: usize,
     scratch_ranks: Vec<usize>,
 }
 
@@ -32,12 +37,15 @@ impl Sim {
             cand_by_regret: (0..ncand).collect(),
             regret_rank: (0..ncand).collect(),
             in_smith_set: vec![false; ncand],
+            factions: vec![0; nvtr],
+            nfactions: 1,
             scratch_ranks: (0..ncand).collect(),
         }
     }
 
     pub fn election<R: Rng + ?Sized>(&mut self, axes: &mut [ConsiderationSimKind], rng: &mut R) {
         self.get_scores(axes, rng);
+        self.find_factions(axes);
         self.compute_regrets();
         self.rank_candidates();
         self.find_smith_set();
@@ -51,6 +59,8 @@ impl Sim {
                 .column_mut(icand)
                 .assign(&primary.scores.column(winner.cand));
         }
+        self.factions.clone_from(&primary.factions);
+        self.nfactions = primary.nfactions;
         self.compute_regrets();
         self.rank_candidates();
         self.find_smith_set();
@@ -62,6 +72,38 @@ impl Sim {
             ax.add_to_scores(&mut self.scores, rng);
         }
         log::debug!("Voter utilities:\n{}", self.scores);
+    }
+
+    /// Divide the voters into factions as the Electorate does, if there is one,
+    /// or else the first consideration that divides them (an Irrational with
+    /// camps). With neither, they're all in one faction.
+    fn find_factions(&mut self, axes: &[ConsiderationSimKind]) {
+        let is_electorate =
+            |ax: &&ConsiderationSimKind| matches!(ax, ConsiderationSimKind::Electorate(_));
+        let mut electorate_first = axes.iter().filter(is_electorate).chain(axes);
+        self.nfactions = electorate_first
+            .find_map(|ax| ax.fill_factions(&mut self.factions))
+            .unwrap_or_else(|| {
+                self.factions.fill(0);
+                1
+            });
+    }
+
+    /// Each faction's mean utility for each candidate (`nfactions` x `ncand`),
+    /// NaN for a faction with no voters. Weighted by faction size, they average
+    /// to the whole electorate's mean utilities, which `regrets` come from.
+    pub fn faction_utilities(&self) -> Array2<f64> {
+        let mut means = Array2::zeros((self.nfactions, self.ncand));
+        let mut nvtrs = vec![0; self.nfactions];
+        for (&faction, utilities) in self.factions.iter().zip(self.scores.rows()) {
+            nvtrs[faction] += 1;
+            let mut total = means.row_mut(faction);
+            total += &utilities;
+        }
+        for (mut total, &nvtr) in means.rows_mut().into_iter().zip(&nvtrs) {
+            total /= nvtr as f64; // 0 / 0 is NaN
+        }
+        means
     }
 
     // Side-effects: compute self.regrets and self.cand_by_regret
@@ -386,6 +428,76 @@ mod tests {
         let first = sim.ranks.row(0).to_vec();
         for row in sim.ranks.rows() {
             assert_eq!(row.to_vec(), first);
+        }
+    }
+
+    /// A seeded election of 5 candidates and 7 voters.
+    fn election_with(considerations: &str) -> Sim {
+        use crate::considerations::Consideration;
+        use rand::SeedableRng;
+
+        let considerations: Vec<Consideration> = serde_json::from_str(considerations).unwrap();
+        let mut sim = Sim::new(5, 7);
+        let mut axes: Vec<_> = considerations.iter().map(|c| c.new_sim(&sim)).collect();
+        sim.election(&mut axes, &mut rand::rngs::StdRng::seed_from_u64(3));
+        sim
+    }
+
+    const CAMPS: &str = r#"{"Irrational": {"sigma": 1.0, "camps": 3, "individualism_deg": 20.0}}"#;
+    const NO_CAMPS: &str =
+        r#"{"Irrational": {"sigma": 1.0, "camps": 1, "individualism_deg": 20.0}}"#;
+    /// Everyone is in the second of two factions.
+    const ELECTORATE: &str = r#"{"Electorate": {"dimensions": 1, "factions": [
+        {"popularity": 0.0, "voter_center": [-1.0], "voter_spread": 0.5},
+        {"popularity": 1.0, "voter_center": [1.0], "voter_spread": 0.5}]}}"#;
+
+    #[test]
+    fn voters_are_in_one_faction_unless_a_consideration_divides_them() {
+        let sim = election_with(&format!("[{NO_CAMPS}]"));
+        assert_eq!((sim.nfactions, sim.factions), (1, vec![0; 7]));
+    }
+
+    #[test]
+    fn camps_are_factions_when_there_is_no_electorate() {
+        let sim = election_with(&format!("[{NO_CAMPS}, {CAMPS}]"));
+        assert_eq!(sim.nfactions, 3);
+        assert_eq!(sim.factions, [0, 1, 2, 0, 1, 2, 0]);
+    }
+
+    #[test]
+    fn an_electorates_factions_come_before_camps_in_either_order() {
+        for both in [
+            format!("[{CAMPS}, {ELECTORATE}]"),
+            format!("[{ELECTORATE}, {CAMPS}]"),
+        ] {
+            let sim = election_with(&both);
+            assert_eq!((sim.nfactions, sim.factions), (2, vec![1; 7]), "{both}");
+        }
+    }
+
+    #[test]
+    fn faction_utilities_are_means_over_each_factions_voters() {
+        let mut sim = Sim::new(2, 3);
+        sim.scores = array![[1., 2.], [10., 20.], [3., 6.]];
+        sim.factions = vec![2, 0, 2];
+        sim.nfactions = 3;
+        let means = sim.faction_utilities();
+        assert_eq!(means.row(0), array![10., 20.]);
+        assert!(means.row(1).iter().all(|u| u.is_nan())); // nobody there
+        assert_eq!(means.row(2), array![2., 4.]);
+    }
+
+    #[test]
+    fn take_from_primary_keeps_the_voters_factions() {
+        let primary = election_with(&format!("[{CAMPS}]"));
+        let winners = [4, 1].map(|cand| ElectResult { cand, score: 0.0 });
+        let mut sim = Sim::new(2, 7);
+        sim.take_from_primary(&primary, &winners);
+        assert_eq!(sim.factions, primary.factions);
+        // The same voters, so the finalists' means carry over.
+        let (means, primary_means) = (sim.faction_utilities(), primary.faction_utilities());
+        for (icand, winner) in winners.iter().enumerate() {
+            assert_eq!(means.column(icand), primary_means.column(winner.cand));
         }
     }
 }

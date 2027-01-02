@@ -42,10 +42,10 @@ impl ExperimentResult {
             fixed.push(fixed_list("likability", "F64", ncand, true));
         }
         if let Some(dim) = positions_dim(|r| r.issues.as_ref()) {
-            fixed.push(positions_field("issues", ncand, dim));
+            fixed.push(matrix_field("issues", ncand, dim));
         }
         if let Some(dim) = positions_dim(|r| r.electorate.as_ref().map(|fact| &fact.positions)) {
-            fixed.push(positions_field("electorate.positions", ncand, dim));
+            fixed.push(matrix_field("electorate.positions", ncand, dim));
             fixed.push(fixed_list("electorate.faction", "U32", ncand, false));
             fixed.push(fixed_list(
                 "electorate.in_group_likability",
@@ -60,6 +60,10 @@ impl ExperimentResult {
                 nfactions,
                 false,
             ));
+        }
+
+        if let Some(utility) = &results[0].faction_utility {
+            fixed.push(matrix_field("faction_utility", utility.len(), ncand));
         }
 
         let opts = apply_overwrites(tracing_options(), fixed);
@@ -105,10 +109,10 @@ impl CommitteeResult {
             fixed.push(fixed_list("likability", "F64", ncand, true));
         }
         if let Some(dim) = positions_dim(|r| r.issues.as_ref()) {
-            fixed.push(positions_field("issues", ncand, dim));
+            fixed.push(matrix_field("issues", ncand, dim));
         }
         if let Some(dim) = positions_dim(|r| r.electorate.as_ref().map(|e| &e.positions)) {
-            fixed.push(positions_field("electorate.positions", ncand, dim));
+            fixed.push(matrix_field("electorate.positions", ncand, dim));
             fixed.push(fixed_list("electorate.faction", "U32", ncand, false));
             fixed.push(fixed_list(
                 "electorate.in_group_likability",
@@ -132,6 +136,10 @@ impl CommitteeResult {
                 result.winners.len(),
                 false,
             ));
+        }
+
+        if let Some(utility) = &results[0].faction_utility {
+            fixed.push(matrix_field("faction_utility", utility.len(), ncand));
         }
 
         let opts = apply_overwrites(tracing_options(), fixed);
@@ -203,16 +211,17 @@ fn fixed_list(name: &str, element_type: &str, n: usize, nullable: bool) -> serde
     })
 }
 
-/// `FixedSizeList<FixedSizeList<F64>[dim]>[ncand]`, nullable at the outer level.
-/// Used for spatial consideration columns (`issues`, `electorate`).
-fn positions_field(name: &str, ncand: usize, dim: usize) -> serde_json::Value {
+/// `FixedSizeList<FixedSizeList<F64>[ncols]>[nrows]`, nullable at the outer
+/// level. Used for the candidates' positions (`issues`, `electorate`) and for
+/// `faction_utility`.
+fn matrix_field(name: &str, nrows: usize, ncols: usize) -> serde_json::Value {
     json!({
         "name": name,
-        "data_type": format!("FixedSizeList({ncand})"),
+        "data_type": format!("FixedSizeList({nrows})"),
         "nullable": true,
         "children": [{
             "name": "element",
-            "data_type": format!("FixedSizeList({dim})"),
+            "data_type": format!("FixedSizeList({ncols})"),
             "nullable": false,
             "children": [f64_element()],
         }],
@@ -253,6 +262,7 @@ mod tests {
             likability: Some(vec![0.3, 0.1, 0.2]),
             issues: with_issues.then(|| vec![vec![0.0, 1.0], vec![-1.0, 0.5], vec![2.0, -2.0]]),
             electorate: None,
+            faction_utility: None,
             cov_matrix: vec![vec![1.0], vec![0.2, 1.5], vec![-0.1, 0.3, 2.0]],
             num_smith,
             in_smith: vec![true, false, false],
@@ -457,12 +467,43 @@ mod tests {
         );
     }
 
+    /// One row per faction, one column per candidate, and no such column at all
+    /// when voters are undivided (as the tests of column names check).
+    #[test]
+    fn faction_utility_is_a_fixed_size_matrix() {
+        use arrow_schema::DataType;
+
+        // The second faction has no voters in this trial.
+        let utility = vec![vec![0.5, 0.4, 0.1], vec![f64::NAN; 3]];
+        let batch = ExperimentResult::to_record_batch(&[ExperimentResult {
+            faction_utility: Some(utility),
+            ..sample_with_electorate(1)
+        }]);
+        let column = batch.column_by_name("faction_utility").unwrap();
+        match column.data_type() {
+            DataType::FixedSizeList(inner, 2) => {
+                assert!(matches!(inner.data_type(), DataType::FixedSizeList(_, 3)));
+            }
+            other => panic!("faction_utility: {other:?}"),
+        }
+        let rows = column.as_fixed_size_list().value(0);
+        let row = |i| {
+            let row = rows.as_fixed_size_list().value(i);
+            row.as_primitive::<arrow_array::types::Float64Type>()
+                .values()
+                .to_vec()
+        };
+        assert_eq!(row(0), [0.5, 0.4, 0.1]);
+        assert!(row(1).iter().all(|u| u.is_nan()));
+    }
+
     fn committee_sample(regret: f64) -> CommitteeResult {
         CommitteeResult {
             cand_regret: vec![0.0, 1.0, 2.5],
             likability: None,
             issues: None,
             electorate: None,
+            faction_utility: None,
             cov_matrix: vec![vec![1.0], vec![0.2, 1.5], vec![-0.1, 0.3, 2.0]],
             num_smith: 1,
             in_smith: vec![true, false, false],

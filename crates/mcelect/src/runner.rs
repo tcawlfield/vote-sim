@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use ndarray::ArrayView1;
 use rand::Rng;
 
 use crate::committee_welfare::WelfareEval;
@@ -359,6 +360,7 @@ fn experiment_result(
         likability,
         issues,
         electorate: factions,
+        faction_utility: faction_utility(sim),
         cov_matrix: cov,
         num_smith: sim.smith_set_size() as u32,
         in_smith,
@@ -421,12 +423,24 @@ fn committee_result(
         likability,
         issues,
         electorate,
+        faction_utility: faction_utility(sim),
         cov_matrix: cov,
         num_smith: sim.smith_set_size() as u32,
         in_smith,
         methods,
         welfare,
     }
+}
+
+/// Each faction's mean utility for each candidate, in increasing-regret order,
+/// when the voters are divided into more than one.
+fn faction_utility(sim: &Sim) -> Option<Vec<Vec<f64>>> {
+    (sim.nfactions > 1).then(|| {
+        let utilities = sim.faction_utilities();
+        let by_regret =
+            |row: ArrayView1<f64>| sim.cand_by_regret.iter().map(|&ic| row[ic]).collect();
+        utilities.rows().into_iter().map(by_regret).collect()
+    })
 }
 
 /// Collect a consideration's candidate positions as `ncand` rows of `dim`
@@ -451,6 +465,7 @@ fn collect_positions<CST: ConsiderationSim>(consid: &CST, order: &[usize]) -> Ve
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use approx::assert_abs_diff_eq;
     use rand::SeedableRng;
     use rand::rngs::StdRng;
 
@@ -592,6 +607,54 @@ pub(crate) mod tests {
             vec![vec![11.0], vec![21.0, 22.0], vec![1.0, 2.0, 0.0]]
         );
         assert_eq!(cr.methods["pltn"].winners, vec![0, 2]);
+    }
+
+    /// Two factions, the first about twice the size of the second.
+    const FACTIONS: &str = r#"{"Electorate": {"dimensions": 1, "factions": [
+        {"popularity": 2.0, "voter_center": [-1.0], "voter_spread": 0.5},
+        {"popularity": 1.0, "voter_center": [1.0], "voter_spread": 0.5}]}}"#;
+
+    /// Regret measured from the factions' mean utilities, weighted by size, is
+    /// the regret in the output: so what factions gain from a change of winner
+    /// adds up to the change in regret. Holds after a primary, too.
+    #[test]
+    fn faction_utilities_add_up_to_the_regrets() {
+        for primary in [None, Some(6)] {
+            let mut config = single_winner_config(primary);
+            config
+                .considerations
+                .push(serde_json::from_str(FACTIONS).unwrap());
+            let mut runner = TrialRunner::new(&config, StdRng::seed_from_u64(8));
+            for _ in 0..10 {
+                let row = runner.do_trial();
+                let sizes = row.electorate.unwrap().faction_voters;
+                let utilities = row.faction_utility.unwrap();
+                assert_eq!(utilities.len(), 2);
+
+                let overall: Vec<f64> = (0..3)
+                    .map(|icand| {
+                        let total = sizes
+                            .iter()
+                            .zip(&utilities)
+                            .map(|(&n, u)| n as f64 * u[icand]);
+                        total.sum::<f64>() / config.voters as f64
+                    })
+                    .collect();
+                let mean = overall.iter().sum::<f64>() / 3.0;
+                for (utility, regret) in overall.iter().zip(&row.cand_regret) {
+                    let expected = (overall[0] - utility) / (overall[0] - mean);
+                    assert_abs_diff_eq!(expected, *regret, epsilon = 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn faction_utility_is_left_out_when_voters_are_undivided() {
+        let mut runner = TrialRunner::new(&single_winner_config(None), StdRng::seed_from_u64(8));
+        assert!(runner.do_trial().faction_utility.is_none());
+        let mut runner = TrialRunner::new(&multi_winner_config(), StdRng::seed_from_u64(8));
+        assert!(runner.do_committee_trial().faction_utility.is_none());
     }
 
     #[test]

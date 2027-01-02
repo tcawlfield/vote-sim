@@ -120,6 +120,18 @@ def test_electorate_reports_each_factions_voters(base):
         assert sum(counts) == config["voters"]
 
 
+@pytest.mark.parametrize("base", [SINGLE_WINNER, MULTI_WINNER], ids=["single", "multi"])
+def test_faction_utility_has_a_row_per_faction_and_a_column_per_candidate(base):
+    config = {**base, "considerations": [ELECTORATE]}
+    table = mcelect.simulate(config, 10)
+    for utility in table.column("faction_utility").to_pylist():
+        assert [len(row) for row in utility] == [config["candidates"]] * 2
+
+
+def test_faction_utility_appears_only_when_voters_are_divided():
+    assert "faction_utility" not in mcelect.simulate(SINGLE_WINNER, 5).column_names
+
+
 def test_two_electorates_are_rejected():
     config = {**MULTI_WINNER, "considerations": [ELECTORATE, ELECTORATE]}
     with pytest.raises(ValueError, match="at most one Electorate"):
